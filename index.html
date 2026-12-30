@@ -139,6 +139,15 @@ function flags(e) {
   const f = [];
   if (e.inFar) f.push('Checked in ' + dist(+e.inFar) + ' away from ' + e.area);
   if (e.outFar) f.push('Checked out ' + dist(+e.outFar) + ' away from ' + e.area);
+  for (const [w, n] of [['in', 'Check-in'], ['out', 'Check-out']]) {
+    const c = (e[w + 'Check'] || '').split(';'), has = k => c.some(x => x.split(' ')[0] === k);
+    const tries = +(c.find(x => x.startsWith('tries ')) || '').slice(6);
+    if (has('notme')) f.push(n + ' photo is not this person, says the owner');
+    if (has('mismatch')) f.push(n + ' face does not match the registered photo');
+    if (has('screen')) f.push(n + ' photo may be of a screen or a printed picture');
+    if (tries >= 4) f.push(n + ' took ' + tries + ' tries');
+    if (has('nocheck')) f.push(n + ' face could not be compared');
+  }
   if (e.missed) f.push('No check-out');
   return f;
 }
@@ -198,6 +207,7 @@ function drawMe() {
       ${groups(h.areas.map(a => a.name)).map(([g, l]) => `<div class="place" role="group" aria-label="${esc(g)}">${l[0] === g ? '' : `<b>${esc(g)}</b>`}<div class="row chips">${l.map(n => `<button data-do="area" data-v="${esc(n)}" aria-pressed="${n === S.area}">${esc(short(n))}</button>`).join('')}</div></div>`).join('') || '<p class="soft">No areas have been added yet.</p>'}
       <button class="main big" data-do="punch" data-v="in"${places(h.areas.map(a => a.name)).includes(S.area) ? '' : ' disabled'}>Take photo and check in</button>`)
     + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by your supervisor and the owner.</p>
+    ${h.agreed ? `<p class="soft">Face check is ${h.agreed === 'yes' ? 'on' : 'off'}. <button data-do="askFace">Change</button></p>` : ''}
     <h2>Recent</h2>${list ? `<ul>${list}</ul>` : '<p class="soft">Your check-ins will show here.</p>'}`;
 }
 
@@ -212,7 +222,7 @@ function drawToday() {
   const rank = { on: 0, none: 1, done: 2, off: 3 };
   const list = scoped.filter(p => (!S.state || stateOf(p) === S.state) && (p.name + ' ' + p.id).toLowerCase().includes(S.find.toLowerCase()))
     .sort((x, y) => rank[stateOf(x)] - rank[stateOf(y)] || x.name.localeCompare(y.name));
-  return `<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
+  return `${S.home.waiting ? `<button class="main" data-do="confirmFaces" style="margin-bottom:14px">Confirm ${S.home.waiting} new ${S.home.waiting === 1 ? 'photo' : 'photos'}</button>` : ''}<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
       <input id="t-date" data-ch="date" type="date" value="${b.date}" max="${b.today}" aria-label="Date" style="flex:1;margin:0">
       <button data-do="day" data-v="1" aria-label="Next day"${b.date >= b.today ? ' disabled' : ''}>›</button></div>
     <div class="row chips" style="margin-top:12px">${['', ...new Set(areas.map(top))].map(a => `<button data-do="filter" data-v="${esc(a)}" aria-pressed="${a === on || a === S.filter}">${esc(a || 'All areas')}</button>`).join('')}</div>
@@ -233,7 +243,7 @@ function person(id) {
   const has = p.entries.length, open = p.entries.some(e => e.open);
   const sup = S.home.me.role === 'Supervisor' ? S.home.me.area : '';
   const areas = S.home.areas.map(a => a.name).filter(n => within(n, sup));
-  pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p>` + p.entries.map(e => {
+  pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p>${p.face ? `<div class="shots"><div><img data-face="${esc(p.id)}" alt="Registered photo of ${esc(p.name)}"><b>Registered photo</b></div></div>` : ''}` + p.entries.map(e => {
     const shot = w => {
       const g = e[w + 'Gps'].split(','), t = clock(e[w]);
       if (!t) return '';
@@ -241,7 +251,7 @@ function person(id) {
         <b>${w === 'in' ? 'In' : 'Out'} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
     };
     return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
-      <div class="shots">${shot('in')}${shot('out')}</div>${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
+      <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
       ${e.status === 'Present' ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
         <div class="row"><button>Save times</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
       : `<button data-do="cancel" data-v="${esc(e.key)}">Remove entry</button>`}`;
@@ -249,9 +259,30 @@ function person(id) {
     <form data-form="markIn" data-id="${esc(id)}"><div class="row"><label>Area<select name="area" required>${placeOpts(areas, p.area)}</select></label><label>Time in<input name="time" type="time"${now ? '' : ' required'}></label></div>
     <p class="soft"><small>Entries you add have no photo or location and carry your name.${now ? ' Leave the time empty for now.' : ''}</small></p><p class="bad" data-err></p>
     <div class="row"><button class="main">Check in</button>${has ? '' : `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Absent">Absent</button><button type="button" data-do="mark" data-id="${esc(id)}" data-v="Leave">Leave</button>`}</div></form>`));
-  sheet.querySelectorAll('img[data-photo]').forEach(async i => {
-    try { i.src = await call('photo', { key: i.dataset.photo, which: i.dataset.w }); } catch (e) { i.alt = e.message; }
+  loadPhotos();
+}
+function loadPhotos() {
+  sheet.querySelectorAll('img[data-photo],img[data-face],img[data-new]').forEach(async i => {
+    const d = i.dataset;
+    try { i.src = await (d.photo ? call('photo', { key: d.photo, which: d.w }) : call('facePhoto', d.new ? { key: d.new } : { id: d.face })); } catch (e) { i.alt = e.message; }
   });
+}
+async function confirmFaces() {
+  const l = await call('faces');
+  S.home.waiting = l.length;
+  if (!l.length) { sheet.close(); toast('All photos are confirmed'); draw(); return; }
+  const f = l[0];
+  pop(`<h2>Is this ${esc(f.name)}?</h2><p class="soft">${esc(f.id)}, photo from ${nice(f.at.slice(0, 10))} ${clock(f.at)}. Later photos are compared with the ones you confirm.</p>
+    <div class="shots"><div><img data-new="${esc(f.key)}" alt="Photo to confirm"></div></div>
+    <div class="row"><button class="main" data-do="faceYes" data-v="${esc(f.key)}">Yes, this is ${esc(f.name)}</button><button data-do="faceNo" data-v="${esc(f.key)}">No</button></div>
+    <p class="soft" style="margin-top:12px">${l.length === 1 ? 'This is the last one.' : l.length - 1 + ' more after this.'}</p>`);
+  loadPhotos();
+}
+function askFace() {
+  pop(`<h2>Compare your face?</h2><p>To make sure nobody marks attendance for you, your first 3 photos are kept as your registered photos, and each new photo is compared with them.</p>
+    <p>Only the owner and your supervisor can see the result. The registered face is cleared if you say no later, or when you leave.</p>
+    <div class="row"><button class="main" data-do="agree" data-v="1">I agree</button><button data-do="agree" data-v="">I do not agree</button></div>
+    <p class="soft" style="margin-top:12px">You can still mark attendance if you do not agree.</p>`);
 }
 
 function drawMonth() {
@@ -280,7 +311,10 @@ function editStaff(id) {
     <label>Role<select name="role">${opts(['Staff', 'Supervisor', 'Owner'], s.role)}</select></label>
     <p class="soft"><small>A supervisor sees and corrects attendance for their own area and every place in it. An owner sees everything.</small></p>
     ${id ? `<label>Access<select name="active"><option value="1">Can sign in</option><option value=""${s.active ? '' : ' selected'}>Removed</option></select></label>` : ''}
-    <p class="bad" data-err></p><button class="main">Save</button></form>`);
+    <p class="bad" data-err></p><button class="main">Save</button></form>
+    ${id && s.active ? `<h3>Registered face</h3><p>${s.agreed === 'no' ? 'This person has not agreed to the face check.' : s.faces ? s.faces + (s.faces === 1 ? ' photo is' : ' photos are') + ' registered.' : 'None yet. Their first photos will wait for you to confirm.'}</p>
+      ${s.agreed === 'no' ? '' : `<label>Add a clear front photo, with their agreement<input type="file" accept="image/*" data-ch="faceFile" data-id="${esc(id)}"></label>`}
+      ${s.faces ? `<button data-do="faceReset" data-v="${esc(id)}">Clear and start again</button>` : ''}` : ''}`);
 }
 function drawAreas() {
   if (!S.admin) return wait;
@@ -309,6 +343,102 @@ function pop(html) {
 /* ---- live photo ---- */
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const FACES = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15';
+let engine = null, spotter = null, matcher = null;
+function loadEngine() {
+  if (!engine) engine = import(FACES + '/dist/face-api.esm.js').then(async F => { await F.tf.ready(); return F; }).catch(e => { engine = null; throw e; });
+  return engine;
+}
+/** Tells a real person from a picture or a screen. Model: Silent-Face-Anti-Spoofing by Minivision, Apache 2.0. */
+function loadSpotter() {
+  if (!spotter) spotter = loadEngine().then(F => loadLive('./', F.tf)).catch(e => { spotter = null; throw e; });
+  return spotter;
+}
+/** Turns a face into 128 numbers that can be compared with a registered photo. */
+function loadMatcher() {
+  if (!matcher) matcher = loadEngine().then(async F => {
+    const u = FACES + '/model';
+    await Promise.all([F.nets.tinyFaceDetector.loadFromUri(u), F.nets.faceLandmark68Net.loadFromUri(u), F.nets.faceRecognitionNet.loadFromUri(u)]);
+    return F;
+  }).catch(e => { matcher = null; throw e; });
+  return matcher;
+}
+/** Real person or a picture of one? Average of two small networks: 1 is surely real. */
+async function loadLive(base, tf) {
+  const [spec, buf] = await Promise.all([fetch(base + 'live.json').then(r => r.json()), fetch(base + 'live.bin').then(r => { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); })]);
+  const get = ([o, s]) => tf.tensor(new Float32Array(buf, o * 4, s.reduce((a, b) => a * b, 1)), s);
+  const conv = c => { const w = get(c.w), b = get(c.b), a = c.a && get(c.a); return x => { x = (c.d ? tf.depthwiseConv2d : tf.conv2d)(x, w, c.s, c.p).add(b); return a ? tf.prelu(x, a) : x; }; };
+  const nets = spec.map(n => {
+    const ops = n.ops.map(o => { const c = o.c.map(conv), se = o.se && o.se.map(conv); return x => { let y = c.reduce((v, f) => f(v), x); if (se) y = y.mul(se[1](se[0](y.mean([1, 2], true)).relu()).sigmoid()); return o.r ? x.add(y) : y; }; });
+    const m = get(n.m), mb = get(n.mb);
+    return { scale: n.scale, run: x => ops.reduce((v, f) => f(v), x).reshape([1, -1]).matMul(m).add(mb).softmax() };
+  });
+  return async (cv, f) => {
+    const W = cv.width, H = cv.height, w = f.w * W, h = f.h * H, all = [];
+    for (const n of nets) {
+      const s = Math.min((H - 1) / h, (W - 1) / w, n.scale), nw = w * s, nh = h * s;
+      const x = Math.max(0, Math.min(W - 1 - nw, f.x * W - nw / 2)), y = Math.max(0, Math.min(H - 1 - nh, f.y * H - nh / 2));
+      const c = document.createElement('canvas'); c.width = c.height = 80;
+      c.getContext('2d').drawImage(cv, x, y, nw, nh, 0, 0, 80, 80);
+      const out = tf.tidy(() => n.run(tf.browser.fromPixels(c).toFloat().reverse(2).expandDims(0)));
+      all.push((await out.data())[1]); out.dispose();
+    }
+    return (all[0] + all[1]) / 2;
+  };
+}
+async function readFace(cv) {
+  const F = await loadMatcher();
+  for (const inputSize of [320, 512]) {
+    const r = await F.detectAllFaces(cv, new F.TinyFaceDetectorOptions({ inputSize, scoreThreshold: .4 })).withFaceLandmarks().withFaceDescriptors();
+    if (r.length) return [...r.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor].map(x => Math.round(x * 1e4) / 1e4);
+  }
+  return null;
+}
+const within_ = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('slow')), ms))]);
+
+/** Random actions, so a recorded video does not fit. Three of these, with uneven pauses, then a blink takes the photo. */
+const STEPS = { left: '← Turn your face to your left', right: 'Turn your face to your right →', mouth: 'Open your mouth wide', twice: 'Blink two times' };
+function pickSteps() {
+  const all = Object.keys(STEPS), r = crypto.getRandomValues(new Uint32Array(7));
+  const list = [0, 1, 2].map(i => all[r[i] % all.length]);
+  list.waits = [3, 4, 5, 6].map(i => 500 + r[i] % 1500);      // hold still this long before each step
+  return list;
+}
+/** Which way the face points and if the mouth is open, from one frame. */
+function poseOf(lm, mouth) {
+  const t = (lm[1].x - lm[234].x) / ((lm[454].x - lm[234].x) || 1);   // .5 is straight ahead, and more is the person's own left
+  return { turn: t > .67 ? 'left' : t < .33 ? 'right' : '', front: t > .37 && t < .63, open: mouth > .45, shut: mouth < .2 };
+}
+/** Follows one person through the steps. push() returns what to show, or 'redo' / 'done'. */
+function stepWatch(steps) {
+  const blink = blinkWatch();
+  let i = 0, ready = 0, since = 0, wrong = 0, hold = 0, blinks = 0, still = 0;
+  return {
+    get at() { return i; },
+    push(p, eyes, t) {
+      const s = steps[i];
+      if (!ready) {                                   // face the camera between steps
+        if (!since) since = t;
+        if (p.front && p.shut) { if (++hold === 4) still = t; } else if (!still) hold = 0;
+        if (still) {                                  // moving before being asked is what a recording does
+          wrong = p.turn || p.open ? wrong + 1 : 0;
+          if (wrong >= 3) return 'redo';
+          if (t - still >= steps.waits[i] && !wrong) { ready = 1; since = t; still = hold = blinks = 0; blink.reset(); }
+        }
+        return t - since > 12000 ? 'redo' : 'front';
+      }
+      if (t - since > (s ? 9000 : 15000)) return 'redo';
+      const bad = (p.turn && p.turn !== s) || (p.open && s !== 'mouth');
+      wrong = bad ? wrong + 1 : 0;
+      if (wrong >= 3) return 'redo';
+      if (s === 'left' || s === 'right') hold = p.turn === s ? hold + 1 : 0;
+      else if (s === 'mouth') hold = p.open ? hold + 1 : 0;
+      else if (p.front && blink.push(eyes, t)) { if (!s) return 'done'; if (++blinks === 2) hold = 3; }
+      if (s && hold >= 3) { i++; ready = since = hold = wrong = 0; return 'next'; }
+      return s || 'blink';
+    },
+  };
+}
 let finder = null;
 function loadFinder() {
   if (!finder) finder = (async () => {
@@ -336,8 +466,10 @@ function blinkWatch() {
     },
   };
 }
-window.blinkWatch = blinkWatch;
+window.blinkWatch = blinkWatch; window.stepWatch = stepWatch;
 
+// Sets of steps shown since the last photo that was sent, so trying again and again is noticed.
+const tried = n => { if (n !== undefined) store.set('tries', String(n)); return Number(store.get('tries')) || 0; };
 let shot = null;       // the photo in progress
 function say(a, b) { $('.say', cam).textContent = a; $('small', cam).textContent = b || ''; }
 function camButtons(done) { $('[data-do=camSend]', cam).hidden = !done; $('[data-do=camRetake]', cam).hidden = !done; $('.view img', cam).hidden = !done; $('.ring', cam).hidden = done; }
@@ -352,7 +484,7 @@ function camClose() { camStop(); shot = null; if (cam.open) cam.close(); }
 
 async function takePhoto(kind, area) {
   camStop();
-  const me = shot = { kind, area, live: true, pos: null, gpsErr: 0, photo: '' };
+  const me = shot = { kind, area, live: true, pos: null, gpsErr: 0, photo: '', face: null, screen: null };
   const on = () => shot === me && me.live;
   camButtons(false); $('.ring', cam).classList.remove('ok');
   if (!cam.open) cam.showModal();
@@ -364,6 +496,8 @@ async function takePhoto(kind, area) {
     if (!me.pos || p.coords.accuracy <= me.pos.acc || Date.now() - me.posAt > 15000) { me.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; me.posAt = Date.now(); }
   }, e => { me.gpsErr = e.code; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
   const ready = loadFinder(); ready.catch(() => {});
+  const agreed = S.home.agreed === 'yes';
+  ready.then(() => { loadSpotter().catch(() => {}); if (agreed) loadMatcher().catch(() => {}); }).catch(() => {});
   call('begin').then(r => { me.ticket = r.ticket; }).catch(e => { me.err = e.message; });
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } }); }
@@ -375,7 +509,17 @@ async function takePhoto(kind, area) {
   say('Getting ready', 'The first time can take a minute on a slow connection.');
   let face;
   try { face = await ready; } catch (e) { if (on()) say('Could not load the eye check', 'Check your internet, press Cancel and try again.'); return; }
-  const blink = blinkWatch(); let last = null, miss = 0, stamp = 0, lastT = -1;
+  let steps = pickSteps(), watch = stepWatch(steps), last = null, miss = 0, stamp = 0, lastT = -1, note = '';
+  const looks = [];
+  tried(tried() + 1);
+  const grab = () => {
+    const cv = document.createElement('canvas'), k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+    cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
+    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+    return cv;
+  };
+  const restart = why => { steps = pickSteps(); watch = stepWatch(steps); last = null; looks.length = 0; tried(tried() + 1); note = why || ''; };
+  const lost = text => { if (watch.at) restart(); else watch = stepWatch(steps); last = null; $('.ring', cam).classList.remove('ok'); say(text); };
   while (on()) {
     await new Promise(r => setTimeout(r, 30));
     if (!on()) return;
@@ -384,28 +528,44 @@ async function takePhoto(kind, area) {
     stamp = Math.max(stamp + 1, performance.now());
     const r = face.detectForVideo(v, stamp), n = r.faceLandmarks.length, ring = $('.ring', cam);
     if (n !== 1) {
-      if (++miss > 3 || n > 1) { blink.reset(); last = null; ring.classList.remove('ok'); say(n ? 'Only one person please' : 'Put your face in the circle'); }
+      if (++miss > 6 || n > 1) lost(n ? 'Only one person please' : 'Put your face in the circle');
       continue;
     }
     miss = 0;
     const xs = r.faceLandmarks[0].map(p => p.x), ys = r.faceLandmarks[0].map(p => p.y);
     const L = Math.min(...xs), R = Math.max(...xs), T = Math.min(...ys), B = Math.max(...ys);
     const f = { x: (L + R) / 2, y: (T + B) / 2, w: R - L, h: B - T };
-    if (f.h < .28) { blink.reset(); last = null; ring.classList.remove('ok'); say('Come closer'); continue; }
-    if (L < 0 || R > 1 || T < 0 || B > 1) { blink.reset(); last = null; ring.classList.remove('ok'); say('Move back a little'); continue; }
-    if (last && Math.hypot(f.x - last.x, f.y - last.y) > .35 * f.w) blink.reset();   // a different face or a quick swap
+    if (f.h < .28) { lost('Come closer'); continue; }
+    if (L < 0 || R > 1 || T < 0 || B > 1) { lost('Move back a little'); continue; }
+    if (last && Math.hypot(f.x - last.x, f.y - last.y) > .35 * f.w) { restart(); continue; }   // a different face or a quick swap
     last = f;
     ring.classList.add('ok');
     if (me.gpsErr === 1) { say('Location is off', 'Allow location for this page in your browser settings, then try again.'); continue; }
-    say('Close your eyes, then open them', me.pos ? 'Location found' : 'Finding your location…');
     const c = r.faceBlendshapes[0].categories, g = k => c.find(q => q.categoryName === k).score;
-    if (blink.push((g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, stamp)) {
+    const at = watch.at, now = watch.push(poseOf(r.faceLandmarks[0], g('jawOpen')), (g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, stamp);
+    if (now === 'redo') { restart('Let us try again. Follow each step as it shows.'); continue; }
+    if (now === 'next') { note = ''; say('Good', 'Now look straight at the camera'); continue; }
+    if (now !== 'done') {
+      if (now !== 'front' && looks.length === at) looks.push([grab(), f]);
+      say(now === 'front' ? 'Look straight and keep still' : now === 'blink' ? 'Close your eyes, then open them' : (at && steps[at - 1] === now ? 'Once more: ' : '') + STEPS[now], `Step ${at + 1} of 4. ` + (note || (me.pos ? 'Location found' : 'Finding your location…')));
+      continue;
+    }
+    {
       await new Promise(q => setTimeout(q, 200));      // eyes fully open again
       if (!on()) return;
-      const cv = document.createElement('canvas'), k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
-      cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
-      cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+      const cv = grab(); looks.push([cv, f]);
       stream.getTracks().forEach(t => t.stop());
+      say('Checking the photo', 'This can take a moment the first time.');
+      await new Promise(q => setTimeout(q, 50));
+      me.tries = tried();
+      try {
+        const real = await within_(loadSpotter(), 60000), sc = [];
+        for (const [c, b] of looks) sc.push(await real(c, b));
+        me.real = sc; me.screen = sc.reduce((x, y) => x + y, 0) / sc.length < .5;
+      } catch (e) {}
+      if (!on()) return;
+      if (agreed) try { me.face = await within_(readFace(cv), 60000); } catch (e) {}
+      if (!on()) return;
       return finish(me, cv, on);
     }
   }
@@ -432,7 +592,7 @@ async function finish(me, cv, on) {
 function demoPhoto(me) {
   const cv = document.createElement('canvas'); cv.width = 480; cv.height = 600;
   window.drawSample(cv.getContext('2d'), S.home.me.name);
-  me.pos = window.samplePlace(me.area);
+  me.pos = window.samplePlace(me.area); me.tries = 1; me.face = window.sampleFace(S.home.me.name); me.screen = false;
   call('begin').then(r => { me.ticket = r.ticket; finish(me, cv, () => shot === me && me.live); });
 }
 async function sendPhoto(b) {
@@ -440,8 +600,8 @@ async function sendPhoto(b) {
   if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { return say('Not sent', e.message); } }
   b.disabled = true; say('Sending', 'Keep this page open.');
   try {
-    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo });
-    camClose(); toast(me.kind === 'in' ? `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
+    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, face: me.face, screen: me.screen, tries: me.tries });
+    tried(0); camClose(); toast(me.kind === 'in' ? `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
     await go(S.tab);
   } catch (e) {
     me.ticket = '';
@@ -456,7 +616,22 @@ const DO = {
   signout: () => signOut(),
   tab: v => go(v),
   area: v => { S.area = v; store.set('area', v); draw(); },
-  punch: v => takePhoto(v, v === 'in' ? S.area : S.home.open.area),
+  punch: v => {
+    if (!S.home.agreed) { S.next = v; return askFace(); }
+    return takePhoto(v, v === 'in' ? S.area : S.home.open.area);
+  },
+  askFace: () => { S.next = ''; askFace(); },
+  agree: async v => {
+    await call('agree', { yes: !!v }); S.home = await call('home'); sheet.close(); draw();
+    const k = S.next; S.next = ''; if (k) return DO.punch(k);
+  },
+  confirmFaces: () => confirmFaces(),
+  faceYes: async v => { await call('faceDecide', { key: v, yes: true }); await confirmFaces(); },
+  faceNo: async v => { await call('faceDecide', { key: v, yes: false }); await confirmFaces(); },
+  faceReset: async (v, b) => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Press again to clear'; return; }
+    await call('faceReset', { id: v }); await saved();
+  },
   camCancel: () => camClose(),
   camRetake: () => takePhoto(shot.kind, shot.area),
   camSend: (v, b) => sendPhoto(b),
@@ -515,16 +690,29 @@ document.addEventListener('input', ev => {
 document.addEventListener('change', async ev => {
   const k = ev.target.dataset.ch, v = ev.target.value; if (!k) return;
   try {
-    if (k === 'date') { S.date = v; await go('today'); }
+    if (k === 'faceFile') await addFace(ev.target);
+    else if (k === 'date') { S.date = v; await go('today'); }
     else if (k === 'month') { S.month = v; await go('month'); }
     else { S[k] = v; draw(); }
   } catch (e) { toast(e.message); }
 });
+async function addFace(input) {
+  const file = input.files[0]; if (!file) return;
+  toast('Reading the photo…'); input.disabled = true;
+  try {
+    const im = await createImageBitmap(file), k = Math.min(1, 800 / Math.max(im.width, im.height)), cv = document.createElement('canvas');
+    cv.width = Math.round(im.width * k); cv.height = Math.round(im.height * k); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+    const face = DEMO ? window.sampleFace(input.dataset.id) : await readFace(cv);
+    if (!face) throw new Error('No face was found in that photo. Use a clear front photo.');
+    await call('faceAdd', { id: input.dataset.id, face, photo: cv.toDataURL('image/jpeg', .8) });
+    await saved();
+  } finally { input.disabled = false; input.value = ''; }
+}
 cam.addEventListener('cancel', e => { e.preventDefault(); camClose(); });
 // Keep the attendance screen current without disturbing anyone who is typing.
 setInterval(async () => {
   if (document.hidden || !token || S.tab !== 'today' || sheet.open || cam.open || document.activeElement.id === 't-find') return;
-  try { const b = await call('board', { date: S.date || '' }); if (S.tab === 'today' && !sheet.open && document.activeElement.id !== 't-find') { S.board = b; draw(); } } catch (e) {}
+  try { const b = await call('board', { date: S.date || '' }); if (S.home.me.role === 'Owner') S.home.waiting = (await call('faces')).length; if (S.tab === 'today' && !sheet.open && document.activeElement.id !== 't-find') { S.board = b; draw(); } } catch (e) {}
 }, 60000);
 
 window.attendanceEnter = t => { token = t; return enter(); };
