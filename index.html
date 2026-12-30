@@ -308,6 +308,7 @@ function editStaff(id) {
     <label>Name<input name="name" value="${esc(s.name)}" required></label>
     <label>Staff ID<input name="id" value="${esc(s.id)}" autocapitalize="characters" required${id ? ' readonly' : ''}></label>
     <label>${id && s.pin ? 'New PIN (leave empty to keep the old one)' : 'PIN (4 to 8 digits)'}<input name="pin" inputmode="numeric" autocomplete="off"${id && s.pin ? '' : ' required'}></label>
+    <p><button type="button" data-do="randomPin">Make a random PIN</button></p>
     <label>Usual area<select name="area"><option value="">Any area</option>${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name), s.area)}</select></label>
     <label>Role<select name="role">${opts(['Staff', 'Viewer', 'Supervisor', 'Owner'], s.role)}</select></label>
     <p class="soft"><small>A supervisor sees and corrects attendance for their own area and every place in it. A viewer sees attendance but cannot change it or mark their own. An owner sees everything.</small></p>
@@ -647,6 +648,14 @@ const DO = {
   },
   editStaff: v => editStaff(v),
   editArea: v => editArea(v),
+  randomPin: (v, b) => {
+    let n; do n = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0'); while (new Set(n).size < 4 || '01234567890 09876543210'.includes(n));
+    b.closest('form').pin.value = n;
+  },
+  copyLogin: () => {
+    const t = $('#login-text'); t.focus(); t.select();
+    toast(document.execCommand('copy') ? 'Copied. Paste it to that person only.' : 'Press and hold the text to copy it.');
+  },
   here: (v, b) => new Promise((ok, no) => {
     if (!navigator.geolocation) return no(new Error('Location is not available here.'));
     b.textContent = 'Finding your location…';
@@ -661,13 +670,20 @@ const DO = {
     toast(ok ? 'Copied. Paste it into Excel.' : 'Copying is blocked here. Open the Google Sheet instead.');
   },
 };
+/** The PIN is shown once, right after it is saved. Only a scrambled form of it is kept. */
+function showLogin(d) {
+  const id = d.id.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  pop(`<h2>Login for ${esc(d.name)}</h2><p>Send this to this person only. The PIN is not shown again.</p>
+    <textarea id="login-text" readonly rows="8" aria-label="Login message" style="width:100%;font:500 16px/1.45 Barlow,system-ui,sans-serif;padding:12px;border:1.5px solid var(--line);border-radius:6px;background:var(--field);color:var(--ink)">${esc(`*Your attendance login*\nName: ${d.name}\nStaff ID: ${id}\nPIN: ${d.pin}\nLink: https://vinaykji.github.io/staff-attendance/\nPlease do not share your PIN with anyone.`)}</textarea>
+    <p style="margin-top:12px"><button class="main" data-do="copyLogin">Copy message</button></p>`);
+}
 async function saved() { sheet.close(); toast('Saved'); await go(S.tab); }
 const FORMS = {
   login: async d => { setToken((await call('login', d)).token); await enter(); },
   createOwner: async d => { setToken((await call('createOwner', d)).token); await enter(); await go('staff'); },
   setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out }); await saved(); },
   markIn: async (d, f) => { await call('mark', { id: f.dataset.id, date: S.board.date, status: 'In', area: d.area, time: d.time }); await saved(); },
-  saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); },
+  saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); if (d.pin && d.active !== '') showLogin(d); },
   saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); S.home = await call('home'); await saved(); },
 };
 document.addEventListener('click', async ev => {
