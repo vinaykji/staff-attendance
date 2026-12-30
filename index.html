@@ -141,11 +141,9 @@ function flags(e) {
   if (e.outFar) f.push('Checked out ' + dist(+e.outFar) + ' away from ' + e.area);
   for (const [w, n] of [['in', 'Check-in'], ['out', 'Check-out']]) {
     const c = (e[w + 'Check'] || '').split(';'), has = k => c.some(x => x.split(' ')[0] === k);
-    const tries = +(c.find(x => x.startsWith('tries ')) || '').slice(6);
     if (has('notme')) f.push(n + ' photo is not this person, says the owner');
     if (has('mismatch')) f.push(n + ' face does not match the registered photo');
     if (has('screen')) f.push(n + ' photo may be of a screen or a printed picture');
-    if (tries >= 4) f.push(n + ' took ' + tries + ' tries');
     if (has('nocheck')) f.push(n + ' face could not be compared');
   }
   if (e.missed) f.push('No check-out');
@@ -252,7 +250,7 @@ function person(id) {
         <b>${w === 'in' ? 'In' : 'Out'} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
     };
     return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
-      <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
+      <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
       ${!edit ? '' : e.status === 'Present' ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
         <div class="row"><button>Save times</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
       : `<button data-do="cancel" data-v="${esc(e.key)}">Remove entry</button>`}`;
@@ -396,51 +394,6 @@ async function readFace(cv) {
   }
   return null;
 }
-const within_ = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('slow')), ms))]);
-
-/** Random actions, so a recorded video does not fit. Three of these, with uneven pauses, then a blink takes the photo. */
-const STEPS = { left: '← Turn your face to your left', right: 'Turn your face to your right →', mouth: 'Open your mouth wide', twice: 'Blink two times' };
-function pickSteps() {
-  const all = Object.keys(STEPS), r = crypto.getRandomValues(new Uint32Array(7));
-  const list = [0, 1, 2].map(i => all[r[i] % all.length]);
-  list.waits = [3, 4, 5, 6].map(i => 500 + r[i] % 1500);      // hold still this long before each step
-  return list;
-}
-/** Which way the face points and if the mouth is open, from one frame. */
-function poseOf(lm, mouth) {
-  const t = (lm[1].x - lm[234].x) / ((lm[454].x - lm[234].x) || 1);   // .5 is straight ahead, and more is the person's own left
-  return { turn: t > .67 ? 'left' : t < .33 ? 'right' : '', front: t > .37 && t < .63, open: mouth > .45, shut: mouth < .2 };
-}
-/** Follows one person through the steps. push() returns what to show, or 'redo' / 'done'. */
-function stepWatch(steps) {
-  const blink = blinkWatch();
-  let i = 0, ready = 0, since = 0, wrong = 0, hold = 0, blinks = 0, still = 0;
-  return {
-    get at() { return i; },
-    push(p, eyes, t) {
-      const s = steps[i];
-      if (!ready) {                                   // face the camera between steps
-        if (!since) since = t;
-        if (p.front && p.shut) { if (++hold === 4) still = t; } else if (!still) hold = 0;
-        if (still) {                                  // moving before being asked is what a recording does
-          wrong = p.turn || p.open ? wrong + 1 : 0;
-          if (wrong >= 3) return 'redo';
-          if (t - still >= steps.waits[i] && !wrong) { ready = 1; since = t; still = hold = blinks = 0; blink.reset(); }
-        }
-        return t - since > 12000 ? 'redo' : 'front';
-      }
-      if (t - since > (s ? 9000 : 15000)) return 'redo';
-      const bad = (p.turn && p.turn !== s) || (p.open && s !== 'mouth');
-      wrong = bad ? wrong + 1 : 0;
-      if (wrong >= 3) return 'redo';
-      if (s === 'left' || s === 'right') hold = p.turn === s ? hold + 1 : 0;
-      else if (s === 'mouth') hold = p.open ? hold + 1 : 0;
-      else if (p.front && blink.push(eyes, t)) { if (!s) return 'done'; if (++blinks === 2) hold = 3; }
-      if (s && hold >= 3) { i++; ready = since = hold = wrong = 0; return 'next'; }
-      return s || 'blink';
-    },
-  };
-}
 let finder = null;
 function loadFinder() {
   if (!finder) finder = (async () => {
@@ -468,10 +421,8 @@ function blinkWatch() {
     },
   };
 }
-window.blinkWatch = blinkWatch; window.stepWatch = stepWatch;
+window.blinkWatch = blinkWatch;
 
-// Sets of steps shown since the last photo that was sent, so trying again and again is noticed.
-const tried = n => { if (n !== undefined) store.set('tries', String(n)); return Number(store.get('tries')) || 0; };
 let shot = null;       // the photo in progress
 function say(a, b) { $('.say', cam).textContent = a; $('small', cam).textContent = b || ''; }
 function camButtons(done) { $('[data-do=camSend]', cam).hidden = !done; $('[data-do=camRetake]', cam).hidden = !done; $('.view img', cam).hidden = !done; $('.ring', cam).hidden = done; }
@@ -486,7 +437,7 @@ function camClose() { camStop(); shot = null; if (cam.open) cam.close(); }
 
 async function takePhoto(kind, area) {
   camStop();
-  const me = shot = { kind, area, live: true, pos: null, gpsErr: 0, photo: '', face: null, screen: null };
+  const me = shot = { kind, area, live: true, pos: null, gpsErr: 0, photo: '' };
   const on = () => shot === me && me.live;
   camButtons(false); $('.ring', cam).classList.remove('ok');
   if (!cam.open) cam.showModal();
@@ -498,8 +449,6 @@ async function takePhoto(kind, area) {
     if (!me.pos || p.coords.accuracy <= me.pos.acc || Date.now() - me.posAt > 15000) { me.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; me.posAt = Date.now(); }
   }, e => { me.gpsErr = e.code; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
   const ready = loadFinder(); ready.catch(() => {});
-  const agreed = S.home.agreed === 'yes';
-  ready.then(() => { loadSpotter().catch(() => {}); if (agreed) loadMatcher().catch(() => {}); }).catch(() => {});
   call('begin').then(r => { me.ticket = r.ticket; }).catch(e => { me.err = e.message; });
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } }); }
@@ -511,17 +460,7 @@ async function takePhoto(kind, area) {
   say('Getting ready', 'The first time can take a minute on a slow connection.');
   let face;
   try { face = await ready; } catch (e) { if (on()) say('Could not load the eye check', 'Check your internet, press Cancel and try again.'); return; }
-  let steps = pickSteps(), watch = stepWatch(steps), last = null, miss = 0, stamp = 0, lastT = -1, note = '';
-  const looks = [];
-  tried(tried() + 1);
-  const grab = () => {
-    const cv = document.createElement('canvas'), k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
-    cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
-    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
-    return cv;
-  };
-  const restart = why => { steps = pickSteps(); watch = stepWatch(steps); last = null; looks.length = 0; tried(tried() + 1); note = why || ''; };
-  const lost = text => { if (watch.at) restart(); else watch = stepWatch(steps); last = null; $('.ring', cam).classList.remove('ok'); say(text); };
+  const blink = blinkWatch(); let last = null, miss = 0, stamp = 0, lastT = -1;
   while (on()) {
     await new Promise(r => setTimeout(r, 30));
     if (!on()) return;
@@ -530,44 +469,29 @@ async function takePhoto(kind, area) {
     stamp = Math.max(stamp + 1, performance.now());
     const r = face.detectForVideo(v, stamp), n = r.faceLandmarks.length, ring = $('.ring', cam);
     if (n !== 1) {
-      if (++miss > 6 || n > 1) lost(n ? 'Only one person please' : 'Put your face in the circle');
+      if (++miss > 3 || n > 1) { blink.reset(); last = null; ring.classList.remove('ok'); say(n ? 'Only one person please' : 'Put your face in the circle'); }
       continue;
     }
     miss = 0;
     const xs = r.faceLandmarks[0].map(p => p.x), ys = r.faceLandmarks[0].map(p => p.y);
     const L = Math.min(...xs), R = Math.max(...xs), T = Math.min(...ys), B = Math.max(...ys);
     const f = { x: (L + R) / 2, y: (T + B) / 2, w: R - L, h: B - T };
-    if (f.h < .28) { lost('Come closer'); continue; }
-    if (L < 0 || R > 1 || T < 0 || B > 1) { lost('Move back a little'); continue; }
-    if (last && Math.hypot(f.x - last.x, f.y - last.y) > .35 * f.w) { restart(); continue; }   // a different face or a quick swap
+    if (f.h < .28) { blink.reset(); last = null; ring.classList.remove('ok'); say('Come closer'); continue; }
+    if (L < 0 || R > 1 || T < 0 || B > 1) { blink.reset(); last = null; ring.classList.remove('ok'); say('Move back a little'); continue; }
+    if (last && Math.hypot(f.x - last.x, f.y - last.y) > .35 * f.w) blink.reset();   // a different face or a quick swap
     last = f;
     ring.classList.add('ok');
     if (me.gpsErr === 1) { say('Location is off', 'Allow location for this page in your browser settings, then try again.'); continue; }
+    say('Close your eyes, then open them', me.pos ? 'Location found' : 'Finding your location…');
     const c = r.faceBlendshapes[0].categories, g = k => c.find(q => q.categoryName === k).score;
-    const at = watch.at, now = watch.push(poseOf(r.faceLandmarks[0], g('jawOpen')), (g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, stamp);
-    if (now === 'redo') { restart('Let us try again. Follow each step as it shows.'); continue; }
-    if (now === 'next') { note = ''; say('Good', 'Now look straight at the camera'); continue; }
-    if (now !== 'done') {
-      if (now !== 'front' && looks.length === at) looks.push([grab(), f]);
-      say(now === 'front' ? 'Look straight and keep still' : now === 'blink' ? 'Close your eyes, then open them' : (at && steps[at - 1] === now ? 'Once more: ' : '') + STEPS[now], `Step ${at + 1} of 4. ` + (note || (me.pos ? 'Location found' : 'Finding your location…')));
-      continue;
-    }
-    {
+    if (blink.push((g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, stamp)) {
       await new Promise(q => setTimeout(q, 200));      // eyes fully open again
       if (!on()) return;
-      const cv = grab(); looks.push([cv, f]);
+      const cv = document.createElement('canvas'), k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+      cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
+      cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
       stream.getTracks().forEach(t => t.stop());
-      say('Checking the photo', 'This can take a moment the first time.');
-      await new Promise(q => setTimeout(q, 50));
-      me.tries = tried();
-      try {
-        const real = await within_(loadSpotter(), 60000), sc = [];
-        for (const [c, b] of looks) sc.push(await real(c, b));
-        me.real = sc; me.screen = sc.reduce((x, y) => x + y, 0) / sc.length < .5;
-      } catch (e) {}
-      if (!on()) return;
-      if (agreed) try { me.face = await within_(readFace(cv), 60000); } catch (e) {}
-      if (!on()) return;
+      me.box = f;
       return finish(me, cv, on);
     }
   }
@@ -580,6 +504,7 @@ async function finish(me, cv, on) {
   if (!on()) return;
   if (!me.pos) return say('Your location was not found', 'Turn on location on your phone, press Cancel and try again.');
   me.fix = me.pos;
+  me.raw = document.createElement('canvas'); me.raw.width = cv.width; me.raw.height = cv.height; me.raw.getContext('2d').drawImage(cv, 0, 0);
   const x = cv.getContext('2d'), h = Math.round(cv.height * .13), s = Math.round(h * .32), d = new Date();
   x.fillStyle = 'rgba(0,0,0,.65)'; x.fillRect(0, cv.height - h, cv.width, h);
   x.fillStyle = '#fff'; x.font = `600 ${s}px sans-serif`; x.textBaseline = 'middle';
@@ -594,16 +519,27 @@ async function finish(me, cv, on) {
 function demoPhoto(me) {
   const cv = document.createElement('canvas'); cv.width = 480; cv.height = 600;
   window.drawSample(cv.getContext('2d'), S.home.me.name);
-  me.pos = window.samplePlace(me.area); me.tries = 1; me.face = window.sampleFace(S.home.me.name); me.screen = false;
+  me.pos = window.samplePlace(me.area); me.face = window.sampleFace(S.home.me.name);
   call('begin').then(r => { me.ticket = r.ticket; finish(me, cv, () => shot === me && me.live); });
+}
+/** Runs after the entry is saved, so nobody waits for it. If the page is closed first, the entry stays "not compared". */
+async function review(me, key) {
+  try {
+    let face = me.face || null, screen = false;
+    if (!DEMO) {
+      screen = (await (await loadSpotter())(me.raw, me.box)) < .5;
+      if (S.home.agreed === 'yes') face = await readFace(me.raw);
+    }
+    await call('review', { key, which: me.kind, face, screen });
+  } catch (e) {}
 }
 async function sendPhoto(b) {
   const me = shot; if (!me || !me.photo) return;
   if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { return say('Not sent', e.message); } }
   b.disabled = true; say('Sending', 'Keep this page open.');
   try {
-    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, face: me.face, screen: me.screen, tries: me.tries });
-    tried(0); camClose(); toast(me.kind === 'in' ? `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
+    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, later: true });
+    camClose(); setTimeout(() => review(me, e.key), 600); toast(me.kind === 'in' ? `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
     await go(S.tab);
   } catch (e) {
     me.ticket = '';
