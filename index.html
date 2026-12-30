@@ -44,6 +44,7 @@ li{border-bottom:1px solid var(--line)}
 li>button{width:100%;border:0;border-radius:0;padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;text-align:start;justify-content:stretch;font-weight:500}
 li b{font-size:18px;font-weight:600;overflow-wrap:anywhere}
 li .end{text-align:end}li small,small{font-size:14px;color:var(--soft)}li small.bad{color:var(--bad)}
+li.tel{display:flex;align-items:center;gap:12px}li.tel>button{flex:1;width:auto;min-width:0}
 li .plain{padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}
 dialog{border:0;padding:0;background:var(--bg);color:var(--ink);width:min(560px,100%);max-width:100%;border-radius:10px;max-height:94dvh}
 dialog::backdrop{background:#000a}
@@ -247,13 +248,19 @@ function drawToday() {
     }).join('') || `<li><p class="soft" style="padding:16px 0;margin:0">${b.staff.length ? 'Nobody matches.' : 'No staff yet. Add them under Staff.'}</p></li>`}</ul>`;
 }
 
+async function showCall(id) {
+  if (S.home.me.role !== 'Owner') return;
+  try { if (!S.admin) S.admin = await call('admin'); } catch (e) { return; }
+  const s = S.admin.staff.find(x => x.id === id), el = $('#p-call');
+  if (el && s && s.mobile && el.dataset.id === id) { el.innerHTML = callLink(s, 'Call ' + esc(s.mobile)); el.hidden = false; }
+}
 function person(id) {
   const p = S.board.staff.find(x => x.id === id), d = S.board.date, now = d === S.board.today;
   const edit = S.home.me.role !== 'Viewer';
   const has = p.entries.length, open = p.entries.some(e => e.open);
   const sup = S.home.me.role === 'Supervisor' ? S.home.me.area : '';
   const areas = S.home.areas.map(a => a.name).filter(n => within(n, sup));
-  pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p>${p.face ? `<div class="shots"><div><img data-face="${esc(p.id)}" alt="Registered photo of ${esc(p.name)}"><b>Registered photo</b></div></div>` : ''}` + p.entries.map(e => {
+  pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p><p id="p-call" data-id="${esc(id)}" hidden></p>${p.face ? `<div class="shots"><div><img data-face="${esc(p.id)}" alt="Registered photo of ${esc(p.name)}"><b>Registered photo</b></div></div>` : ''}` + p.entries.map(e => {
     const shot = w => {
       const g = e[w + 'Gps'].split(','), t = clock(e[w]);
       if (!t) return '';
@@ -307,14 +314,15 @@ function drawMonth() {
     <div class="row" style="margin-top:16px"><button data-do="copy">Copy for Excel</button>${r.sheet ? `<a class="btn" href="${esc(r.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div>`;
 }
 
+const callLink = (s, t) => s && s.mobile ? `<a class="btn" href="tel:+91${esc(s.mobile)}" aria-label="Call ${esc(s.name)}">${t || 'Call'}</a>` : '';
 function drawStaff() {
   if (!S.admin) return wait;
   const q = S.findStaff || '', on = S.admin.staff.filter(s => s.active), left = on.filter(s => !s.pin).length;
   return `<button class="main" data-do="editStaff" data-v="">Add a person</button>
     <p class="soft" style="margin-top:12px">${on.length} people${left ? ', ' + left + ' have not chosen a PIN yet' : ''}.</p>
-    <input id="s-find" data-in="findStaff" type="search" placeholder="Search name, ID or agency" aria-label="Search staff" value="${esc(q)}">
-    <ul id="stafflist" style="margin-top:10px">${S.admin.staff.filter(s => (s.name + ' ' + s.id + ' ' + s.agency).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.active - a.active || a.name.localeCompare(b.name)).map(s =>
-    `<li><button data-do="editStaff" data-v="${esc(s.id)}"><b>${esc(s.name)}</b><span class="end${s.active && !s.pin ? ' bad' : ''}">${!s.active ? 'Removed' : s.role + (s.pin ? '' : ', PIN not set')}</span><small>${esc(s.id)}${s.agency ? ', ' + esc(s.agency) : ''}</small><small class="end">${esc(s.area || 'Any area')}</small></button></li>`).join('')}</ul>`;
+    <input id="s-find" data-in="findStaff" type="search" placeholder="Search name, ID, phone or agency" aria-label="Search staff" value="${esc(q)}">
+    <ul id="stafflist" style="margin-top:10px">${S.admin.staff.filter(s => (s.name + ' ' + s.id + ' ' + s.mobile + ' ' + s.agency).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.active - a.active || a.name.localeCompare(b.name)).map(s =>
+    `<li class="tel"><button data-do="editStaff" data-v="${esc(s.id)}"><b>${esc(s.name)}</b><span class="end${s.active && !s.pin ? ' bad' : ''}">${!s.active ? 'Removed' : s.role + (s.pin ? '' : ', PIN not set')}</span><small>${esc(s.id)}${s.agency ? ', ' + esc(s.agency) : ''}</small><small class="end">${esc(s.area || 'Any area')}</small>${s.mobile ? `<small style="grid-column:1/-1;font-size:16px;color:var(--ink)">${esc(s.mobile)}</small>` : ''}</button>${callLink(s)}</li>`).join('')}</ul>`;
 }
 function editStaff(id) {
   const s = S.admin.staff.find(x => x.id === id) || { id: '', name: '', role: 'Staff', area: '', active: true };
@@ -594,7 +602,7 @@ const DO = {
   camSend: (v, b) => sendPhoto(b),
   day: v => { S.date = move(S.board.date, +v); return go('today'); },
   filter: v => { S.filter = v; draw(); },
-  person: v => person(v),
+  person: v => { person(v); showCall(v); },
   close: () => sheet.close(),
   mark: async (v, b) => { await call('mark', { id: b.dataset.id, date: S.board.date, status: v }); await saved(); },
   cancel: async (v, b) => {
