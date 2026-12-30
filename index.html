@@ -191,7 +191,7 @@ async function go(tab) {
 }
 function draw() {
   const role = S.home.me.role;
-  const tabs = role === 'Staff' ? [] : [['today', 'Attendance'], ['month', 'Monthly totals'], ...(role === 'Owner' ? [['staff', 'Staff'], ['areas', 'Areas']] : []), ['me', 'My attendance']];
+  const tabs = role === 'Staff' ? [] : [['today', 'Attendance'], ['month', 'Monthly totals'], ...(role === 'Owner' ? [['staff', 'Staff'], ['areas', 'Areas']] : []), ...(role === 'Viewer' ? [] : [['me', 'My attendance']])];
   const body = { me: drawMe, today: drawToday, month: drawMonth, staff: drawStaff, areas: drawAreas }[S.tab];
   app.innerHTML = (tabs.length ? `<nav>${tabs.map(([k, n]) => `<button data-do="tab" data-v="${k}"${k === S.tab ? ' aria-current="page"' : ''}>${n}</button>`).join('')}</nav>` : '') + `<div id="body">${body()}</div>`;
 }
@@ -206,7 +206,7 @@ function drawMe() {
     : `<div class="duty"><strong>Not checked in</strong>Choose where you are working.</div>
       ${groups(h.areas.map(a => a.name)).map(([g, l]) => `<div class="place" role="group" aria-label="${esc(g)}">${l[0] === g ? '' : `<b>${esc(g)}</b>`}<div class="row chips">${l.map(n => `<button data-do="area" data-v="${esc(n)}" aria-pressed="${n === S.area}">${esc(short(n))}</button>`).join('')}</div></div>`).join('') || '<p class="soft">No areas have been added yet.</p>'}
       <button class="main big" data-do="punch" data-v="in"${places(h.areas.map(a => a.name)).includes(S.area) ? '' : ' disabled'}>Take photo and check in</button>`)
-    + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by your supervisor and the owner.</p>
+    + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by the people who manage attendance.</p>
     ${h.agreed ? `<p class="soft">Face check is ${h.agreed === 'yes' ? 'on' : 'off'}. <button data-do="askFace">Change</button></p>` : ''}
     <h2>Recent</h2>${list ? `<ul>${list}</ul>` : '<p class="soft">Your check-ins will show here.</p>'}`;
 }
@@ -240,6 +240,7 @@ function drawToday() {
 
 function person(id) {
   const p = S.board.staff.find(x => x.id === id), d = S.board.date, now = d === S.board.today;
+  const edit = S.home.me.role !== 'Viewer';
   const has = p.entries.length, open = p.entries.some(e => e.open);
   const sup = S.home.me.role === 'Supervisor' ? S.home.me.area : '';
   const areas = S.home.areas.map(a => a.name).filter(n => within(n, sup));
@@ -252,10 +253,10 @@ function person(id) {
     };
     return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
       <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
-      ${e.status === 'Present' ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
+      ${!edit ? '' : e.status === 'Present' ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
         <div class="row"><button>Save times</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
       : `<button data-do="cancel" data-v="${esc(e.key)}">Remove entry</button>`}`;
-  }).join('') + (open ? '' : `<h3>${has ? 'Add another shift' : 'Mark for them'}</h3>
+  }).join('') + (!edit ? (has ? '' : '<p class="soft">Nothing marked for this day.</p>') : open ? '' : `<h3>${has ? 'Add another shift' : 'Mark for them'}</h3>
     <form data-form="markIn" data-id="${esc(id)}"><div class="row"><label>Area<select name="area" required>${placeOpts(areas, p.area)}</select></label><label>Time in<input name="time" type="time"${now ? '' : ' required'}></label></div>
     <p class="soft"><small>Entries you add have no photo or location and carry your name.${now ? ' Leave the time empty for now.' : ''}</small></p><p class="bad" data-err></p>
     <div class="row"><button class="main">Check in</button>${has ? '' : `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Absent">Absent</button><button type="button" data-do="mark" data-id="${esc(id)}" data-v="Leave">Leave</button>`}</div></form>`));
@@ -280,7 +281,7 @@ async function confirmFaces() {
 }
 function askFace() {
   pop(`<h2>Compare your face?</h2><p>To make sure nobody marks attendance for you, your first 3 photos are kept as your registered photos, and each new photo is compared with them.</p>
-    <p>Only the owner and your supervisor can see the result. The registered face is cleared if you say no later, or when you leave.</p>
+    <p>Only the people who manage attendance can see the result. The registered face is cleared if you say no later, or when you leave.</p>
     <div class="row"><button class="main" data-do="agree" data-v="1">I agree</button><button data-do="agree" data-v="">I do not agree</button></div>
     <p class="soft" style="margin-top:12px">You can still mark attendance if you do not agree.</p>`);
 }
@@ -299,20 +300,20 @@ function drawMonth() {
 function drawStaff() {
   if (!S.admin) return wait;
   return `<button class="main" data-do="editStaff" data-v="">Add a person</button><ul style="margin-top:10px">${S.admin.staff.slice().sort((a, b) => b.active - a.active || a.name.localeCompare(b.name)).map(s =>
-    `<li><button data-do="editStaff" data-v="${esc(s.id)}"><b>${esc(s.name)}</b><span class="end">${s.active ? s.role : 'Removed'}</span><small>${esc(s.id)}</small><small class="end">${esc(s.area || 'Any area')}</small></button></li>`).join('')}</ul>`;
+    `<li><button data-do="editStaff" data-v="${esc(s.id)}"><b>${esc(s.name)}</b><span class="end${s.active && !s.pin ? ' bad' : ''}">${!s.active ? 'Removed' : s.role + (s.pin ? '' : ', PIN not set')}</span><small>${esc(s.id)}</small><small class="end">${esc(s.area || 'Any area')}</small></button></li>`).join('')}</ul>`;
 }
 function editStaff(id) {
   const s = S.admin.staff.find(x => x.id === id) || { id: '', name: '', role: 'Staff', area: '', active: true };
   pop(`<h2>${id ? esc(s.name) : 'Add a person'}</h2><form data-form="saveStaff" data-new="${id ? '' : 1}">
     <label>Name<input name="name" value="${esc(s.name)}" required></label>
     <label>Staff ID<input name="id" value="${esc(s.id)}" autocapitalize="characters" required${id ? ' readonly' : ''}></label>
-    <label>${id ? 'New PIN (leave empty to keep the old one)' : 'PIN (4 to 8 digits)'}<input name="pin" inputmode="numeric" autocomplete="off"${id ? '' : ' required'}></label>
+    <label>${id && s.pin ? 'New PIN (leave empty to keep the old one)' : 'PIN (4 to 8 digits)'}<input name="pin" inputmode="numeric" autocomplete="off"${id && s.pin ? '' : ' required'}></label>
     <label>Usual area<select name="area"><option value="">Any area</option>${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name), s.area)}</select></label>
-    <label>Role<select name="role">${opts(['Staff', 'Supervisor', 'Owner'], s.role)}</select></label>
-    <p class="soft"><small>A supervisor sees and corrects attendance for their own area and every place in it. An owner sees everything.</small></p>
+    <label>Role<select name="role">${opts(['Staff', 'Viewer', 'Supervisor', 'Owner'], s.role)}</select></label>
+    <p class="soft"><small>A supervisor sees and corrects attendance for their own area and every place in it. A viewer sees attendance but cannot change it or mark their own. An owner sees everything.</small></p>
     ${id ? `<label>Access<select name="active"><option value="1">Can sign in</option><option value=""${s.active ? '' : ' selected'}>Removed</option></select></label>` : ''}
     <p class="bad" data-err></p><button class="main">Save</button></form>
-    ${id && s.active ? `<h3>Registered face</h3><p>${s.agreed === 'no' ? 'This person has not agreed to the face check.' : s.faces ? s.faces + (s.faces === 1 ? ' photo is' : ' photos are') + ' registered.' : 'None yet. Their first photos will wait for you to confirm.'}</p>
+    ${id && s.active && s.role !== 'Viewer' ? `<h3>Registered face</h3><p>${s.agreed === 'no' ? 'This person has not agreed to the face check.' : s.faces ? s.faces + (s.faces === 1 ? ' photo is' : ' photos are') + ' registered.' : 'None yet. Their first photos will wait for you to confirm.'}</p>
       ${s.agreed === 'no' ? '' : `<label>Add a clear front photo, with their agreement<input type="file" accept="image/*" data-ch="faceFile" data-id="${esc(id)}"></label>`}
       ${s.faces ? `<button data-do="faceReset" data-v="${esc(id)}">Clear and start again</button>` : ''}` : ''}`);
 }
