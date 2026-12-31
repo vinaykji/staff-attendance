@@ -330,11 +330,10 @@ async function showCall(id) {
   if (el && s && s.mobile && el.dataset.id === id) { el.innerHTML = callLink(s, 'Call ' + esc(s.mobile)); el.hidden = false; }
 }
 function person(id) {
-  const p = S.board.staff.find(x => x.id === id), d = S.board.date, now = d === S.board.today;
+  const p = S.board.staff.find(x => x.id === id), d = S.board.date;
   const edit = !['Viewer', 'Overseer'].includes(S.home.me.role);
-  const has = p.entries.length, open = p.entries.some(e => e.open);
-  const sup = S.home.me.role === 'Supervisor' ? S.home.me.area : '';
-  const areas = S.home.areas.map(a => a.name).filter(n => within(n, sup));
+  const has = p.entries.length;
+  const self = id === S.home.me.id;
   pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p><p id="p-call" data-id="${esc(id)}" hidden></p>${p.face ? `<div class="shots"><div><img data-face="${esc(p.id)}" alt="Registered photo of ${esc(p.name)}"><b>Registered photo</b></div></div>` : ''}` + p.entries.map(e => {
     const shot = w => {
       const g = e[w + 'Gps'].split(','), t = clock(e[w]);
@@ -344,13 +343,12 @@ function person(id) {
     };
     return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
       <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
-      ${!edit ? '' : e.status === 'Present' ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
+      ${!edit ? '' : e.status === 'Present' && !self ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
         <div class="row"><button>Save times</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
       : `<button data-do="cancel" data-v="${esc(e.key)}">Remove entry</button>`}`;
-  }).join('') + (!edit ? (has ? '' : '<p class="soft">Nothing marked for this day.</p>') : open ? '' : `<h3>${has ? 'Add another shift' : 'Mark for them'}</h3>
-    <form data-form="markIn" data-id="${esc(id)}"><div class="row"><label>Area<select name="area" required>${placeOpts(areas, p.area)}</select></label><label>Time in<input name="time" type="time"${now ? '' : ' required'}></label></div>
-    <p class="soft"><small>Entries you add have no photo or location and carry your name.${now ? ' Leave the time empty for now.' : ''}</small></p><p class="bad" data-err></p>
-    <div class="row"><button class="main">Check in</button>${has ? '' : `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Absent">Absent</button><button type="button" data-do="mark" data-id="${esc(id)}" data-v="Leave">Leave</button>`}</div></form>`));
+  }).join('') + (!edit ? (has ? '' : '<p class="soft">Nothing marked for this day.</p>') : has ? '' : `<h3>Mark ${self ? 'yourself' : 'for them'}</h3>
+    <div class="row"><button data-do="mark" data-id="${esc(id)}" data-v="Absent">Absent</button><button data-do="mark" data-id="${esc(id)}" data-v="Leave">Leave</button></div>
+    <p class="soft" style="margin-top:12px"><small>Check-in is only from the person's own login, under My attendance, with a live photo and location.</small></p>`));
   loadPhotos();
 }
 function loadPhotos() {
@@ -737,7 +735,6 @@ const FORMS = {
   },
   createOwner: async d => { setToken((await call('createOwner', d)).token); await enter(); await go('staff'); },
   setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out }); await saved(); },
-  markIn: async (d, f) => { await call('mark', { id: f.dataset.id, date: S.board.date, status: 'In', area: d.area, time: d.time }); await saved(); },
   saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); if (d.pin && d.active !== '') showLogin(d); },
   saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); S.home = await call('home'); await saved(); },
 };
