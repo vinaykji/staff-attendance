@@ -421,14 +421,15 @@ function drawAreas() {
   if (!S.admin) return wait;
   return `<button class="main" data-do="editArea" data-v="">Add an area</button><ul style="margin-top:10px">${groups(S.admin.areas.map(a => a.name)).flatMap(([g, l]) => (l[0] === g ? [] : [g]).concat(l)).map(n => S.admin.areas.find(a => a.name === n) || { name: n }).map(a => hasPlaces(S.admin.areas.map(x => x.name), a.name)
     ? `<li><div class="plain"><b>${esc(a.name)}</b><span class="end">${S.admin.areas.filter(x => x.name.startsWith(a.name + SEP)).length} places</span></div></li>`
-    : `<li${a.name.includes(SEP) ? ' class="sub"' : ''}><button data-do="editArea" data-v="${esc(a.name)}"><b>${esc(short(a.name))}</b><span class="end">${a.active ? '' : 'Closed'}</span><small style="grid-column:1/-1">${a.lat !== '' ? 'Flags anyone more than ' + esc(a.radius) + ' m away' : 'Location not set'}</small></button></li>`).join('')}</ul>
-    <p class="soft" style="margin-top:16px">Set each location once, while standing there. After that, a check-in from somewhere else is shown in red.</p>`;
+    : `<li${a.name.includes(SEP) ? ' class="sub"' : ''}><button data-do="editArea" data-v="${esc(a.name)}"><b>${esc(short(a.name))}</b><span class="end">${a.active ? '' : 'Closed'}</span><small style="grid-column:1/-1">${a.lat !== '' ? 'Check-in only within ' + esc(a.radius) + ' m' : 'Location not set, so check-in works from anywhere'}</small></button></li>`).join('')}</ul>
+    <p class="soft" style="margin-top:16px">Set each location once: stand there and press "Use where I am now", or paste it from Google Maps. After that, nobody can check in from elsewhere. Check-out is never blocked, but is shown in red if it is far away.</p>`;
 }
 function editArea(name) {
-  const a = S.admin.areas.find(x => x.name === name) || { name: '', lat: '', lng: '', radius: 200, active: true };
+  const a = S.admin.areas.find(x => x.name === name) || { name: '', lat: '', lng: '', radius: 100, active: true };
   pop(`<h2>${esc(name || 'Add an area')}</h2><form data-form="saveArea" data-new="${name ? '' : 1}">
     ${name ? '' : `<label>Inside<select name="under"><option value="">Not inside another area</option>${opts([...new Set(S.admin.areas.map(x => top(x.name)))], '')}</select></label>`}
     <label>Name<input name="name" value="${esc(a.name)}" required${name ? ' readonly' : ''}></label>
+    <label>Paste the location<input id="a-paste" data-in="paste" placeholder="24.09870, 82.67120" autocomplete="off"></label>
     <div class="row"><label>Latitude<input name="lat" inputmode="decimal" value="${esc(a.lat)}"></label><label>Longitude<input name="lng" inputmode="decimal" value="${esc(a.lng)}"></label></div>
     <button type="button" data-do="here">Use where I am now</button>
     <label style="margin-top:14px">Allowed distance in metres<input name="radius" type="number" min="50" max="5000" value="${esc(a.radius)}"></label>
@@ -525,6 +526,15 @@ function blinkWatch() {
 window.blinkWatch = blinkWatch;
 
 let shot = null;       // the photo in progress
+/** Same rule as the server, so nobody takes a photo that will be refused. Returns the distance when too far. */
+function tooFar(me) {
+  const a = me.kind === 'in' && me.pos && S.home.areas.find(x => x.name === me.area);
+  if (!a || !a.gps || a.lat === undefined) return 0;
+  const r = x => x * Math.PI / 180, h = Math.sin(r(me.pos.lat - a.lat) / 2) ** 2 + Math.cos(r(+a.lat)) * Math.cos(r(me.pos.lat)) * Math.sin(r(me.pos.lng - a.lng) / 2) ** 2;
+  const d = Math.round(12742000 * Math.asin(Math.sqrt(h)));
+  return d - Math.min(200, me.pos.acc || 0) > +a.radius ? d : 0;
+}
+const sayFar = (me, d) => say(`You are about ${dist(d)} from ${me.area}`, 'Check-in works only at the place itself. If you are there, turn on precise location for this app and stand in the open.');
 function say(a, b) { $('.say', cam).textContent = a; $('small', cam).textContent = b || ''; }
 function camButtons(done) { $('[data-do=camSend]', cam).hidden = !done; $('[data-do=camRetake]', cam).hidden = !done; $('.view img', cam).hidden = !done; $('.ring', cam).hidden = done; }
 function camStop() {
@@ -583,6 +593,7 @@ async function takePhoto(kind, area) {
     last = f;
     ring.classList.add('ok');
     if (me.gpsErr === 1) { say('Location is off', 'Allow location for this page in your browser settings, then try again.'); continue; }
+    const off = tooFar(me); if (off) { blink.reset(); sayFar(me, off); continue; }
     say('Close your eyes, then open them', me.pos ? 'Location found' : 'Finding your location…');
     const c = r.faceBlendshapes[0].categories, g = k => c.find(q => q.categoryName === k).score;
     if (blink.push((g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, stamp)) {
@@ -604,6 +615,7 @@ async function finish(me, cv, on) {
   }
   if (!on()) return;
   if (!me.pos) return say('Your location was not found', 'Turn on location on your phone, press Cancel and try again.');
+  const off = tooFar(me); if (off) { $('[data-do=camRetake]', cam).hidden = false; return sayFar(me, off); }
   me.fix = me.pos;
   me.raw = document.createElement('canvas'); me.raw.width = cv.width; me.raw.height = cv.height; me.raw.getContext('2d').drawImage(cv, 0, 0);
   const x = cv.getContext('2d'), h = Math.round(cv.height * .13), s = Math.round(h * .32), d = new Date();
@@ -750,7 +762,23 @@ document.addEventListener('submit', async ev => {
   catch (e) { if (err.isConnected) err.textContent = e.message; else toast(e.message); }
   finally { b.disabled = false; }
 });
+/** Reads "24.0987, 82.6712", 24°05'55.3"N 82°40'16.3"E, or a full Google Maps link. */
+function coords(t) {
+  const dms = [...t.matchAll(/(\d{1,3})\s*°\s*(\d{1,2})\s*['′’]\s*([\d.]+)?\s*["″”']*\s*([NSEW])/gi)];
+  let p;
+  if (dms.length === 2) {
+    const v = dms.map(m => (+m[1] + m[2] / 60 + (m[3] || 0) / 3600) * (/[SW]/i.test(m[4]) ? -1 : 1));
+    p = /[EW]/i.test(dms[0][4]) ? v.reverse() : v;
+  } else {
+    const m = t.match(/!3d(-?[\d.]+)!4d(-?[\d.]+)/) || t.match(/(-?\d{1,3}\.\d+)[^\d-]+(-?\d{1,3}\.\d+)/);
+    if (!m) return null;
+    p = [+m[1], +m[2]];
+  }
+  if (p[0] > 60 && p[0] < 100 && p[1] < 40 && p[1] > 5) p.reverse();      // longitude written first
+  return Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180 ? p.map(x => x.toFixed(6)) : null;
+}
 document.addEventListener('input', ev => {
+  if (ev.target.dataset.in === 'paste') { const p = coords(ev.target.value), f = ev.target.form; if (p) [f.lat.value, f.lng.value] = p; return; }
   const k = ev.target.dataset.in, staff = k === 'findStaff';
   if (k !== 'find' && !staff) return;
   S[k] = ev.target.value;
