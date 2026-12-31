@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Staff attendance</title>
-<meta name="claude:search" content="A phone-first staff attendance app. Staff check in and out by area with a live photo and GPS location; supervisors and the owner watch who is on duty, open each photo and map, and see monthly totals. Navy header, white cards and teal actions; installs on a phone like an app. Also called a time clock, muster roll or duty register.">
+<title>Drishti staff attendance</title>
+<meta name="claude:search" content="Drishti, a phone-first staff attendance app. Staff check in and out by area with a live photo and GPS location; supervisors and the owner watch who is on duty, open each photo and map, and see monthly totals. Navy header, white cards and teal actions; installs on a phone like an app. Also called a time clock, muster roll or duty register.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0b2e4f">
@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Attendance">
+<meta name="apple-mobile-web-app-title" content="Drishti">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
 <style>
 :root{color-scheme:light dark;--brand:#0b2e4f;--bg:light-dark(#f2f5f8,#0a1220);--card:light-dark(#fff,#121d30);--ink:light-dark(#0f1b2d,#e8eef6);--soft:light-dark(#536175,#9fadc1);--line:light-dark(#dfe5ec,#26344b);--field:light-dark(#eaeff4,#1a273d);--sign:#5eead4;--in:light-dark(#0f766e,#4fdcc8);--on:light-dark(#fff,#06231f);--tint:light-dark(#dcf3ef,#123a3a);--bad:light-dark(#b42318,#ff8f85);--pale:light-dark(#fde8e6,#43201f);--lift:0 1px 2px #0b2e4f14,0 6px 20px #0b2e4f0f}
@@ -110,7 +110,7 @@ body.out main{max-width:460px;margin-top:-56px;padding:0 16px 40px;position:rela
 </style>
 </head>
 <body>
-<header><div><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#0d3a63"/><path d="M32 9c-10.500 0-18.500 7.900-18.500 18.100C13.500 40 32 55 32 55s18.500-15 18.500-27.900C50.500 16.900 42.500 9 32 9z" fill="#5eead4"/><path d="M23.500 27.500l6.300 6.300 11.500-12" fill="none" stroke="#0b2e4f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="who"><h1 id="title">Staff attendance</h1><p id="sub"></p></div><button id="signout" data-do="signout" hidden>Sign out</button></div></header>
+<header><div><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#0d3a63"/><path d="M32 9c-10.500 0-18.500 7.900-18.500 18.100C13.500 40 32 55 32 55s18.500-15 18.500-27.900C50.500 16.900 42.500 9 32 9z" fill="#5eead4"/><path d="M23.500 27.500l6.300 6.300 11.500-12" fill="none" stroke="#0b2e4f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="who"><h1 id="title">Drishti</h1><p id="sub"></p></div><button id="signout" data-do="signout" hidden>Sign out</button></div></header>
 <main id="app"><p class="soft">Opening…</p></main>
 <dialog id="sheet"><div class="in"></div></dialog>
 <dialog id="cam" aria-label="Take live photo"><div class="stage">
@@ -197,7 +197,7 @@ let ask = null;                               // the browser's own install quest
 const inApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isApple = /iphone|ipad/i.test(navigator.userAgent);
 const getApp = () => DEMO || inApp() || !(ask || isApple) || Date.now() - Number(store.get('later') || 0) < 6048e5 ? '' :
-  '<div class="card" id="get"><p><b>Keep this on your phone</b>Opens like an app, from its own icon.</p><button data-do="later">Later</button><button class="main" data-do="install">Install</button></div>';
+  '<div class="card" id="get"><p><b>Keep Drishti on your phone</b>Opens like an app, from its own icon.</p><button data-do="later">Later</button><button class="main" data-do="install">Install</button></div>';
 addEventListener('beforeinstallprompt', e => {
   e.preventDefault(); ask = e;
   if ($('#get') || !getApp()) return;
@@ -209,7 +209,7 @@ if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.
 
 /* ---- sign in ---- */
 function outside() {
-  $('#signout').hidden = true; $('#title').textContent = 'Staff attendance'; $('#sub').textContent = 'Check in with a live photo, wherever you work';
+  $('#signout').hidden = true; $('#title').textContent = 'Drishti'; $('#sub').textContent = 'दृष्टि · Staff attendance';
   document.body.className = 'out';
 }
 function login() {
@@ -250,7 +250,7 @@ async function enter() {
   const mine = S.home.me.area, last = store.get('area') || '';
   S.area = mine && !within(last, mine) ? mine : last;
   S.tab = S.home.me.role === 'Staff' ? 'me' : 'today';
-  $('#signout').hidden = DEMO; $('#title').textContent = S.home.me.name; $('#sub').textContent = S.home.me.role + ', ID ' + S.home.me.id;
+  $('#signout').hidden = DEMO; $('#title').textContent = S.home.me.name; $('#sub').textContent = 'Drishti · ' + S.home.me.role + ' · ' + S.home.me.id;
   await go(S.tab);
 }
 async function go(tab) {
@@ -725,7 +725,7 @@ const DO = {
 function showLogin(d) {
   const id = d.id.toUpperCase().replace(/[^A-Z0-9-]/g, '');
   pop(`<h2>Login for ${esc(d.name)}</h2><p>Send this to this person only. The PIN is not shown again.</p>
-    <textarea id="login-text" readonly rows="8" aria-label="Login message" style="width:100%;font:500 16px/1.45 Barlow,system-ui,sans-serif;padding:12px;border:1.5px solid var(--line);border-radius:6px;background:var(--field);color:var(--ink)">${esc(`*Your attendance login*\nName: ${d.name}\nStaff ID: ${id}\nPIN: ${d.pin}\nLink: https://vinaykji.github.io/staff-attendance/\nPlease do not share your PIN with anyone.`)}</textarea>
+    <textarea id="login-text" readonly rows="8" aria-label="Login message" style="width:100%;font:inherit;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--field);color:var(--ink)">${esc(`*Your Drishti login (staff attendance)*\nName: ${d.name}\nStaff ID: ${id}\nPIN: ${d.pin}\nLink: https://vinaykji.github.io/staff-attendance/\nPlease do not share your PIN with anyone.`)}</textarea>
     <p style="margin-top:12px"><button class="main" data-do="copyLogin">Copy message</button></p>`);
 }
 async function saved() { sheet.close(); toast('Saved'); await go(S.tab); }

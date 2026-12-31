@@ -1,7 +1,7 @@
 {
-  "name": "Staff attendance",
-  "short_name": "Attendance",
-  "description": "Check in and out with a live photo and location.",
+  "name": "Drishti",
+  "short_name": "Drishti",
+  "description": "Staff attendance. Check in and out with a live photo and location.",
   "id": "/staff-attendance/",
   "start_url": "./",
   "scope": "./",
