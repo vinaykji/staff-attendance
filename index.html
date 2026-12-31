@@ -188,9 +188,17 @@ function flags(e) {
     if (has('screen')) f.push(n + ' photo may be of a screen or a printed picture');
     if (has('nocheck')) f.push(n + ' face could not be compared');
   }
+  const mins = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '') : m + ' min';
+  if (e.late) f.push('Late by ' + mins(e.late));
+  if (e.early) f.push('Left ' + mins(e.early) + ' early');
+  if (e.over) f.push('Shift ended at ' + e.over + ', not checked out yet');
   if (e.missed) f.push('No check-out');
   return f;
 }
+
+const hoursOf = k => { const t = (S.home.shifts || {})[k]; return t ? t[0] + ' to ' + t[1] : ''; };
+const shiftOpts = on => ['A', 'B', 'C', 'G'].map(k => `<option value="${k}"${k === on ? ' selected' : ''}>${k === 'G' ? 'General' : 'Shift ' + k} (${hoursOf(k)})</option>`).join('');
+const shiftName = k => !k ? '' : k === 'G' ? 'General shift' : 'Shift ' + k;
 
 /* ---- install on the phone ---- */
 let ask = null;                               // the browser's own install question, when it offers one
@@ -285,7 +293,7 @@ setInterval(() => { const n = $('#now'); if (n) n.textContent = nowIST().slice(1
 function drawMe() {
   const h = S.home, o = h.open;
   const list = h.recent.map(e => `<li><div class="plain"><b>${nice(e.date)}</b><span class="end">${esc(span(e))}</span>
-    <small>${esc(e.area)}</small><small class="end">${e.hours !== '' ? esc(e.hours) + ' h' : e.missed ? 'No check-out' : ''}</small></div></li>`).join('');
+    <small>${esc([shiftName(e.shift), e.area].filter(Boolean).join(' · '))}</small><small class="end">${e.hours !== '' ? esc(e.hours) + ' h' : e.missed ? 'No check-out' : ''}</small></div></li>`).join('');
   return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})</div>
       <button class="main big" data-do="punch" data-v="out">${icon('me')}Take photo and check out</button>`
     : `<div class="duty">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>Not checked in</strong>Choose where you are working.</div>
@@ -301,7 +309,7 @@ function drawToday() {
   const b = S.board; if (!b) return wait;
   const areas = [...new Set([...S.home.areas.map(a => a.name), ...b.staff.map(p => p.area).filter(Boolean)])];
   const at = p => { const e = p.entries[p.entries.length - 1]; return e && e.area || p.area; };
-  const scoped = b.staff.filter(p => within(at(p), S.filter));
+  const scoped = b.staff.filter(p => within(at(p), S.filter) && (!S.shift || p.entries.some(e => e.shift === S.shift)));
   const on = S.filter && top(S.filter), sub = on ? groups(areas).find(([g]) => g === on) : null;
   const n = k => scoped.filter(p => stateOf(p) === k).length;
   const rank = { on: 0, none: 1, done: 2, off: 3 };
@@ -313,12 +321,13 @@ function drawToday() {
     <div class="row chips" style="margin-top:12px">${['', ...new Set(areas.map(top))].map(a => `<button data-do="filter" data-v="${esc(a)}" aria-pressed="${a === on || a === S.filter}">${esc(a || 'All areas')}</button>`).join('')}</div>
     ${sub && sub[1][0] !== on ? `<div class="row chips" role="group" aria-label="Places in ${esc(on)}" style="margin-top:8px">${[on, ...sub[1]].map(a => `<button data-do="filter" data-v="${esc(a)}" aria-pressed="${a === S.filter}">${esc(a === on ? 'All of ' + on : short(a))}</button>`).join('')}</div>` : ''}
     <div class="counts">${[['on', 'On duty'], ['done', 'Finished'], ['off', 'Absent, leave'], ['none', 'Not marked']].map(([k, v]) => `<button data-do="stat" data-v="${k}" aria-pressed="${k === S.state}"><b${k === 'on' ? ' class="good"' : ''}>${n(k)}</b>${v}</button>`).join('')}</div>
-    <div class="row"><input id="t-find" data-in="find" type="search" placeholder="Search name or ID" aria-label="Search" value="${esc(S.find)}" style="flex:2 1 160px;margin:0">
+    <div class="row"><input id="t-find" data-in="find" type="search" placeholder="Search name or ID" aria-label="Search" value="${esc(S.find)}" style="flex:2 1 100%;margin:0">
+      <select id="t-shift" data-ch="shift" aria-label="Shift" style="flex:1 1 130px;margin:0"><option value="">All shifts</option>${shiftOpts(S.shift)}</select>
       <select id="t-state" data-ch="state" aria-label="Show" style="flex:1 1 130px;margin:0">${[['', 'Everyone'], ['on', 'On duty'], ['none', 'Not marked'], ['done', 'Finished'], ['off', 'Absent or leave']].map(([k, v]) => `<option value="${k}"${k === S.state ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
     <ul id="people" style="margin-top:8px">${list.map(p => {
       const e = p.entries[p.entries.length - 1], bad = p.entries.flatMap(flags);
       return `<li><button class="has" data-do="person" data-v="${esc(p.id)}">${face(p.name, stateOf(p))}<b>${esc(p.name)}</b><span class="end ${e && e.open ? 'good' : ''}">${e ? esc(span(e)) : 'Not marked'}</span>
-        <small>${esc(at(p) || 'No fixed area')}</small><small class="end">${p.entries.length > 1 ? p.entries.length + ' entries' : e && e.hours !== '' ? esc(e.hours) + ' h' : ''}</small>
+        <small>${esc([shiftName(e && e.shift), at(p) || 'No fixed area'].filter(Boolean).join(' · '))}</small><small class="end">${p.entries.length > 1 ? p.entries.length + ' entries' : e && e.hours !== '' ? esc(e.hours) + ' h' : ''}</small>
         ${bad.length ? `<small class="bad" style="grid-column:2/-1">${esc(bad.join('. '))}</small>` : ''}</button></li>`;
     }).join('') || `<li><p class="soft" style="padding:16px 0;margin:0">${b.staff.length ? 'Nobody matches.' : 'No staff yet. Add them under Staff.'}</p></li>`}</ul>`;
 }
@@ -341,10 +350,11 @@ function person(id) {
       return `<div>${e[w + 'Photo'] ? `<img data-photo="${esc(e.key)}" data-w="${w}" alt="${w === 'in' ? 'Check-in' : 'Check-out'} photo of ${esc(p.name)}">` : ''}
         <b>${w === 'in' ? 'In' : 'Out'} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
     };
-    return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
+    return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${e.shift ? `<p><span class="tag good">${shiftName(e.shift)}, ${hoursOf(e.shift)}</span>${e.shiftSet ? ' <small>set by hand</small>' : ''}</p>` : ''}${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
       <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
-      ${!edit ? '' : e.status === 'Present' && !self ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div><p class="bad" data-err></p>
-        <div class="row"><button>Save times</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
+      ${!edit ? '' : e.status === 'Present' && !self ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div>
+        <label>Shift<select name="shift"><option value="">Worked out from the times</option>${shiftOpts(e.shiftSet ? e.shift : '')}</select></label><p class="bad" data-err></p>
+        <div class="row"><button>Save</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
       : `<button data-do="cancel" data-v="${esc(e.key)}">Remove entry</button>`}`;
   }).join('') + (!edit ? (has ? '' : '<p class="soft">Nothing marked for this day.</p>') : has ? '' : `<h3>Mark ${self ? 'yourself' : 'for them'}</h3>
     <div class="row"><button data-do="mark" data-id="${esc(id)}" data-v="Absent">Absent</button><button data-do="mark" data-id="${esc(id)}" data-v="Leave">Leave</button></div>
@@ -383,7 +393,7 @@ function drawMonth() {
     <label>Area<select id="m-area" data-ch="filter"><option value="">All areas</option>${areaOpts(S.home.areas.map(a => a.name), S.filter)}</select></label>${firms.length ? `<label>Agency<select id="m-agency" data-ch="agency"><option value="">All agencies</option>${opts(firms, S.agency)}</select></label>` : ''}</div>
     <ul>${list.map(p => `<li><div class="plain has">${face(p.name)}<b>${esc(p.name)}</b><span class="end"><b>${p.present}</b> ${p.present === 1 ? 'day' : 'days'}</span>
       <small>${esc(p.id)}${p.area ? ', ' + esc(p.area) : ''}</small><small class="end">${p.hours} h</small>
-      ${p.absent || p.leave || p.missed ? `<small style="grid-column:2/-1">${[p.absent && p.absent + ' absent', p.leave && p.leave + ' leave', p.missed && p.missed + ' without check-out'].filter(Boolean).join(', ')}</small>` : ''}<div class="meter"><i style="width:${Math.round(100 * p.present / most)}%"></i></div></div></li>`).join('') || '<li><p class="soft" style="padding:16px 0;margin:0">Nothing for this month.</p></li>'}</ul>
+      ${p.present || p.absent || p.leave || p.missed ? `<small style="grid-column:2/-1">${[...['A', 'B', 'C', 'G'].map(k => p.shifts && p.shifts[k] && (k === 'G' ? 'General: ' : 'Shift ' + k + ': ') + p.shifts[k]), p.late && p.late + ' late', p.early && p.early + ' left early', p.absent && p.absent + ' absent', p.leave && p.leave + ' leave', p.missed && p.missed + ' without check-out'].filter(Boolean).join(', ')}</small>` : ''}<div class="meter"><i style="width:${Math.round(100 * p.present / most)}%"></i></div></div></li>`).join('') || '<li><p class="soft" style="padding:16px 0;margin:0">Nothing for this month.</p></li>'}</ul>
     <div class="row" style="margin-top:16px"><button data-do="copy">Copy for Excel</button>${r.sheet ? `<a class="btn" href="${esc(r.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div>`;
 }
 
@@ -725,7 +735,7 @@ const DO = {
       () => { end(); no(new Error('Your location was not found. Allow location for this page and try again.')); }, { enableHighAccuracy: true, timeout: 30000 });
   }),
   copy: async () => {
-    const r = S.report, rows = [['ID', 'Name', 'Agency', 'Skill', 'Area', 'Days present', 'Hours', 'Absent', 'Leave', 'No check-out'], ...monthList().map(p => [p.id, p.name, p.agency, p.skill, p.area, p.present, p.hours, p.absent, p.leave, p.missed])];
+    const r = S.report, rows = [['ID', 'Name', 'Agency', 'Skill', 'Area', 'Days present', 'Hours', 'Absent', 'Leave', 'No check-out', 'Shift A', 'Shift B', 'Shift C', 'General', 'Late', 'Left early'], ...monthList().map(p => [p.id, p.name, p.agency, p.skill, p.area, p.present, p.hours, p.absent, p.leave, p.missed, ...['A', 'B', 'C', 'G'].map(k => (p.shifts || {})[k] || 0), p.late, p.early])];
     const t = document.createElement('textarea'); t.value = rows.map(x => x.join('\t')).join('\n');
     document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove();
     toast(ok ? 'Copied. Paste it into Excel.' : 'Copying is blocked here. Open the Google Sheet instead.');
@@ -746,7 +756,7 @@ const FORMS = {
     setToken((await call('firstPin', { id: d.id, mobile: d.mobile, pin: d.pin })).token); await enter();
   },
   createOwner: async d => { setToken((await call('createOwner', d)).token); await enter(); await go('staff'); },
-  setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out }); await saved(); },
+  setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out, shift: d.shift }); await saved(); },
   saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); if (d.pin && d.active !== '') showLogin(d); },
   saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); S.home = await call('home'); await saved(); },
 };
