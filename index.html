@@ -190,6 +190,7 @@ function flags(e) {
     if (has('screen')) f.push(n + ' photo may be of a screen or a printed picture');
     if (has('nocheck')) f.push(n + ' face could not be compared');
   }
+  if (e.posted && e.status === 'Present' && !within(e.area, e.posted)) f.push('Posted to ' + e.posted + ', marked at ' + e.area);
   const mins = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '') : m + ' min';
   if (e.late) f.push('Late by ' + mins(e.late));
   if (e.early) f.push('Left ' + mins(e.early) + ' early' + (e.reason ? ': ' + e.reason : ''));
@@ -217,6 +218,27 @@ addEventListener('beforeinstallprompt', e => {
 });
 addEventListener('appinstalled', () => { ask = null; $('#get')?.remove(); toast('Installed. Open it from your home screen.'); });
 if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ---- reminders on this phone ---- */
+const canPush = () => !DEMO && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushId = () => S.home.me.id + ' ' + S.home.push;
+const bellCard = () => !S.home.push || !canPush() || Notification.permission === 'denied' ? '' : store.get('push') === pushId()
+  ? '<p class="soft">Duty reminders are on. <button data-do="bell" data-v="off">Turn off</button></p>'
+  : `<div class="card" id="bell"><p><b>Duty reminders<br>ड्यूटी की याद</b><br>This phone reminds you to check out when your shift ends.<br>शिफ्ट खत्म होने पर यह फ़ोन चेक-आउट की याद दिलाएगा।</p><button class="main" data-do="bell" data-v="on">Turn on<br>चालू करें</button></div>`;
+async function bell(v) {
+  const reg = await navigator.serviceWorker.ready; let sub = await reg.pushManager.getSubscription();
+  if (v === 'off') {
+    if (sub) await call('phone', { endpoint: sub.endpoint, on: false });      // others who use this phone keep theirs
+    store.set('push', ''); toast('Reminders are off on this phone.'); return draw();
+  }
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Allow notifications for Drishti in your phone settings. सूचना की अनुमति दें।');
+  const key = Uint8Array.from(atob(S.home.push.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const same = sub && sub.options.applicationServerKey && String(new Uint8Array(sub.options.applicationServerKey)) === String(key);
+  if (sub && !same) { await sub.unsubscribe(); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await call('phone', { endpoint: sub.endpoint, on: true });
+  store.set('push', pushId()); toast('Reminders are on. याद दिलाना चालू है।'); draw();
+}
 
 /* ---- sign in ---- */
 function outside() {
@@ -331,13 +353,13 @@ function drawMe() {
   const h = S.home, o = h.open, l = o ? leaving(o) : {};
   const list = h.recent.map(e => `<li><div class="plain"><b>${nice(e.date)}</b><span class="end">${esc(span(e))}</span>
     <small>${esc([shiftName(e.shift), e.area].filter(Boolean).join(' · '))}</small><small class="end">${e.hours !== '' ? esc(e.hours) + ' h' : e.missed ? 'No check-out' : ''}</small></div></li>`).join('');
-  return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})${l.early ? `<p style="margin:12px 0 0">Attendance is marked. Check out at ${l.ends}, when your shift ends.<br>हाज़िरी लग गई है। शिफ्ट खत्म होने पर ${l.ends} बजे चेक-आउट करें।</p>` : ''}</div>
+  return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})${l.early ? `<p style="margin:12px 0 0">Attendance is marked. Check out at ${l.ends}, when your shift ends.<br>हाज़िरी लग गई है। शिफ्ट खत्म होने पर ${l.ends} बजे चेक-आउट करें।</p>` : l.ends ? '<p style="margin:12px 0 0"><b>Your shift is over. Please check out.<br>ड्यूटी पूरी हुई। कृपया चेक-आउट करें।</b></p>' : ''}</div>
       <button class="${l.early ? '' : 'main '}big" data-do="punch" data-v="out">${icon('me')}Take photo and check out</button>`
     : `<div class="duty">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>Not checked in</strong>Choose where you are working.</div>
       ${groups(h.areas.map(a => a.name)).map(([g, l]) => `<div class="place" role="group" aria-label="${esc(g)}">${l[0] === g ? '' : `<b>${esc(g)}</b>`}<div class="row chips">${l.map(n => `<button data-do="area" data-v="${esc(n)}" aria-pressed="${n === S.area}">${esc(short(n))}</button>`).join('')}</div></div>`).join('') || '<p class="soft">No areas have been added yet.</p>'}
       <button class="main big" data-do="punch" data-v="in"${places(h.areas.map(a => a.name)).includes(S.area) ? '' : ' disabled'}>${icon('me')}Take photo and check in</button>`)
     + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by the people who manage attendance.</p>
-    <p>${voiceButton()}</p>
+    ${bellCard()}<p>${voiceButton()}</p>
     ${h.agreed ? `<p class="soft">Face check is ${h.agreed === 'yes' ? 'on' : 'off'}. <button data-do="askFace">Change</button></p>` : ''}
     <h2>Recent</h2>${list ? `<ul>${list}</ul>` : '<p class="soft">Your check-ins will show here.</p>'}`;
 }
@@ -353,12 +375,13 @@ const sortBox = (id, k, list) => `<select id="${id}" data-ch="${k}" aria-label="
 function drawToday() {
   const b = S.board; if (!b) return wait;
   const areas = [...new Set([...S.home.areas.map(a => a.name), ...b.staff.map(p => p.area).filter(Boolean)])];
+  const gone = p => p.due === 'missing' ? 'Due at ' + ((S.home.shifts || {})[p.rota] || [''])[0] + ', has not come' : '';
   const at = p => { const e = p.entries[p.entries.length - 1]; return e && e.area || p.area; };
-  const scoped = b.staff.filter(p => within(at(p), S.filter) && (!S.shift || p.entries.some(e => e.shift === S.shift)));
+  const scoped = b.staff.filter(p => within(at(p), S.filter) && (!S.shift || p.entries.some(e => e.shift === S.shift) || (!p.entries.length && p.rota === S.shift)));
   const on = S.filter && top(S.filter), sub = on ? groups(areas).find(([g]) => g === on) : null;
-  const n = k => scoped.filter(p => stateOf(p) === k).length;
+  const is = (p, k) => k === 'due' ? p.due === 'missing' : stateOf(p) === k, n = k => scoped.filter(p => is(p, k)).length;
   const rank = { on: 0, none: 1, done: 2, off: 3 };
-  const list = scoped.filter(p => (!S.state || stateOf(p) === S.state) && (p.name + ' ' + p.id).toLowerCase().includes(S.find.toLowerCase()))
+  const list = scoped.filter(p => (!S.state || is(p, S.state)) && (p.name + ' ' + p.id).toLowerCase().includes(S.find.toLowerCase()))
     .sort((x, y) => byTime(x, y) || (S.sort ? 0 : rank[stateOf(x)] - rank[stateOf(y)]) || x.name.localeCompare(y.name));
   return `${S.home.waiting ? `<button class="main" data-do="confirmFaces" style="margin-bottom:14px">Confirm ${S.home.waiting} new ${S.home.waiting === 1 ? 'photo' : 'photos'}</button>` : ''}<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
       <input id="t-date" data-ch="date" type="date" value="${b.date}" max="${b.today}" aria-label="Date" style="flex:1;margin:0">
@@ -368,12 +391,12 @@ function drawToday() {
     <div class="counts">${[['on', 'On duty'], ['done', 'Finished'], ['off', 'Absent, leave'], ['none', 'Not marked']].map(([k, v]) => `<button data-do="stat" data-v="${k}" aria-pressed="${k === S.state}"><b${k === 'on' ? ' class="good"' : ''}>${n(k)}</b>${v}</button>`).join('')}</div>
     <div class="row"><input id="t-find" data-in="find" type="search" placeholder="Search name or ID" aria-label="Search" value="${esc(S.find)}" style="flex:2 1 100%;margin:0">
       <select id="t-shift" data-ch="shift" aria-label="Shift" style="flex:1 1 130px;margin:0"><option value="">All shifts</option>${shiftOpts(S.shift)}</select>
-      <select id="t-state" data-ch="state" aria-label="Show" style="flex:1 1 130px;margin:0">${[['', 'Everyone'], ['on', 'On duty'], ['none', 'Not marked'], ['done', 'Finished'], ['off', 'Absent or leave']].map(([k, v]) => `<option value="${k}"${k === S.state ? ' selected' : ''}>${v}</option>`).join('')}</select>
+      <select id="t-state" data-ch="state" aria-label="Show" style="flex:1 1 130px;margin:0">${[['', 'Everyone'], ['on', 'On duty'], ['none', 'Not marked'], ['done', 'Finished'], ['off', 'Absent or leave'], ...(b.staff.some(p => p.rota) ? [['due', 'Due, has not come (' + n('due') + ')']] : [])].map(([k, v]) => `<option value="${k}"${k === S.state ? ' selected' : ''}>${v}</option>`).join('')}</select>
       ${sortBox('t-sort', 'sort', [['', 'Sort: on duty first'], ['name', 'Sort: name'], ['new', 'Sort: latest check-in'], ['old', 'Sort: earliest check-in']])}</div>
     <ul id="people" style="margin-top:8px">${list.map(p => {
-      const e = p.entries[p.entries.length - 1], bad = p.entries.flatMap(flags);
+      const e = p.entries[p.entries.length - 1], bad = [gone(p), ...p.entries.flatMap(flags)].filter(Boolean);
       return `<li><button class="has" data-do="person" data-v="${esc(p.id)}">${face(p.name, stateOf(p))}<b>${esc(p.name)}</b><span class="end ${e && e.open ? 'good' : ''}">${e ? esc(span(e)) : 'Not marked'}</span>
-        <small>${esc([shiftName(e && e.shift), at(p) || 'No fixed area'].filter(Boolean).join(' · '))}</small><small class="end">${p.entries.length > 1 ? p.entries.length + ' entries' : e && e.hours !== '' ? esc(e.hours) + ' h' : ''}</small>
+        <small>${esc([shiftName(e && e.shift) || (p.rota === 'O' ? 'Weekly off' : p.rota ? 'Rota: ' + shiftName(p.rota) : ''), at(p) || 'No fixed area'].filter(Boolean).join(' · '))}</small><small class="end">${p.entries.length > 1 ? p.entries.length + ' entries' : e && e.hours !== '' ? esc(e.hours) + ' h' : ''}</small>
         ${bad.length ? `<small class="bad" style="grid-column:2/-1">${esc(bad.join('. '))}</small>` : ''}</button></li>`;
     }).join('') || `<li><p class="soft" style="padding:16px 0;margin:0">${b.staff.length ? 'Nobody matches.' : 'No staff yet. Add them under Staff.'}</p></li>`}</ul>`;
 }
@@ -396,7 +419,7 @@ function person(id) {
       return `<div>${e[w + 'Photo'] ? `<img data-photo="${esc(e.key)}" data-w="${w}" alt="${{ in: 'Check-in', out: 'Check-out', back: 'Return' }[w]} photo of ${esc(p.name)}">` : ''}
         <b>${{ in: 'In', out: 'Out', back: 'Back' }[w]} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
     };
-    return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${e.shift ? `<p><span class="tag good">${shiftName(e.shift)}, ${hoursOf(e.shift)}</span>${e.shiftSet ? ' <small>set by hand</small>' : ''}</p>` : ''}${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
+    return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${e.shift ? `<p><span class="tag good">${shiftName(e.shift)}, ${hoursOf(e.shift)}</span>${e.rota ? ' <small>from the rota</small>' : e.shiftSet ? ' <small>set by hand</small>' : ''}</p>` : ''}${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
       <div class="shots">${shot('in')}${shot('back')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
       ${!edit ? '' : e.status === 'Present' && !self ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div>
         <label>Shift<select name="shift"><option value="">Worked out from the times</option>${shiftOpts(e.shiftSet ? e.shift : '')}</select></label><p class="bad" data-err></p>
@@ -495,7 +518,7 @@ function editStaff(id) {
     ${id && S.admin.change ? `<p><button type="button" data-do="changeAsk" data-v="${esc(id)}">Change ID or phone number</button></p>` : ''}
     <p class="soft"><small>Staff can choose their own first PIN with their ID and this number, so you can leave the PIN empty.</small></p>
     <label>Agency<input name="agency" value="${esc(s.agency || '')}"></label>
-    <label>Usual area<select name="area"><option value="">Any area</option>${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name), s.area)}</select></label>
+    ${id && S.admin.change ? `<label>Posted area<input value="${esc(s.area || 'Any area')}" readonly></label><p><button type="button" data-do="moveAsk" data-v="${esc(id)}">Move to another area</button></p>` : `<label>Usual area<select name="area"><option value="">Any area</option>${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name), s.area)}</select></label>`}
     <label>Role<select name="role">${opts(['Staff', 'Viewer', 'Overseer', 'Supervisor', 'Owner'], s.role)}</select></label>
     <p class="soft"><small>Viewer: sees attendance. Overseer: sees attendance, phone numbers and can call, and marks their own attendance. Neither can change anything.</small></p>
     <p class="soft"><small>A supervisor sees and corrects attendance for their own area and every place in it. A viewer sees attendance but cannot change it or mark their own. An owner sees everything.</small></p>
@@ -504,7 +527,22 @@ function editStaff(id) {
     ${id && s.active && s.role !== 'Viewer' ? `<h3>Registered face</h3><p>${s.agreed === 'no' ? 'This person has not agreed to the face check.' : s.faces ? s.faces + (s.faces === 1 ? ' photo is' : ' photos are') + ' registered.' : 'None yet. Their first photos will wait for you to confirm.'}</p>
       ${s.agreed === 'no' ? '' : `<label>Add a clear front photo, with their agreement<input type="file" accept="image/*" data-ch="faceFile" data-id="${esc(id)}"></label>`}
       ${s.faces ? `<button data-do="faceReset" data-v="${esc(id)}">Clear and start again</button>` : ''}` : ''}
-    ${(l => l.length ? `<h3>Changes to ID and phone</h3>${l.map(c => `<p><small>${nice(c.at.slice(0, 10))}, ${clock(c.at)}: ${esc(c.what)} changed from ${esc(c.from || 'none')} to ${esc(c.to || 'none')} by ${esc(c.by)}</small></p>`).join('')}` : '')(id ? (S.admin.changes || []).filter(c => c.id === id).reverse() : [])}`);
+    ${id ? history(id) : ''}`);
+}
+function moveAsk(id) {
+  const s = S.admin.staff.find(x => x.id === id), today = nowIST().slice(0, 10);
+  pop(`<h2>Move to another area</h2><p>${esc(s.name)}, now at <b>${esc(s.area || 'any area')}</b></p><form data-form="moveArea" data-id="${esc(id)}">
+    <label>New area<select name="area">${s.area ? '<option value="">Any area</option>' : ''}${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name).filter(n => n !== s.area), '')}</select></label>
+    <label>From<input name="from" type="date" value="${today}" min="${today}" required></label>
+    <p class="soft"><small>Attendance already marked stays under the area where it was marked. They can still check in elsewhere, and you will see that on their entry.</small></p>
+    <p class="bad" data-err></p><button class="main">Move</button></form>`);
+}
+/** What changed for a person, newest first: area moves, then ID and phone. */
+function history(id) {
+  const all = (S.admin.changes || []).filter(c => c.id === id).reverse(), when = c => `${nice(c.at.slice(0, 10))}, ${clock(c.at)}`;
+  const moves = all.filter(c => /^Area/.test(c.what)).sort((a, b) => a.start < b.start ? 1 : -1), rest = all.filter(c => !/^Area/.test(c.what));
+  return (moves.length ? '<h3>Area moves</h3>' + moves.map(c => `<p><b>${esc(c.from || 'Any area')} to ${esc(c.to || 'Any area')}</b><br>From ${nice(c.start)}${c.what === 'Area' ? '' : c.what === 'Area, planned' ? ', planned' : ', ' + esc(c.what.slice(6))}<br><small>By ${esc(c.by)} on ${when(c)}</small>${c.what === 'Area, planned' ? `<br><button data-do="cancelMove" data-v="${esc(c.key)}">Cancel this move</button>` : ''}</p>`).join('') : '')
+    + (rest.length ? '<h3>Changes to ID and phone</h3>' + rest.map(c => `<p><small>${when(c)}: ${esc(c.what)} changed from ${esc(c.from || 'none')} to ${esc(c.to || 'none')} by ${esc(c.by)}</small></p>`).join('') : '');
 }
 function drawAreas() {
   if (!S.admin) return wait;
@@ -789,6 +827,7 @@ async function sendPhoto(b) {
 /* ---- actions ---- */
 const DO = {
   signout: () => signOut(),
+  bell: v => bell(v),
   voice: (v, b) => { store.set('voice', voiceOn() ? 'off' : 'on'); if (voiceOn()) { wakeSound(); speak('in'); } else { speak.last = null; hush(); } b.outerHTML = voiceButton(); },
   tab: v => go(v),
   area: v => { S.area = v; store.set('area', v); draw(); },
@@ -823,6 +862,11 @@ const DO = {
     await call('cancel', { key: v }); await saved();
   },
   editStaff: v => editStaff(v),
+  moveAsk: v => moveAsk(v),
+  cancelMove: async (v, b) => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Press again to cancel the move'; return; }
+    await call('cancelMove', { key: v }); await saved();
+  },
   changePass: () => changePass(),
   changeAsk: v => changeAsk(v),
   changeBack: () => changeForm(unlocked),
@@ -882,6 +926,7 @@ const FORMS = {
     if (S.home.reasons && !why) throw new Error('Write the reason. कारण लिखें।');
     S.reason = why; sheet.close(); return takePhoto('out', S.home.open.area);
   },
+  moveArea: async (d, f) => { await call('moveArea', { id: f.dataset.id, area: d.area, from: d.from }); await saved(); },
   changePassword: async d => {
     if (d.next !== d.again) throw new Error('The two passwords are not the same.');
     await call('changePassword', { old: d.old, next: d.next }); await saved();
