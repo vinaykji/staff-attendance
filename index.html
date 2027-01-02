@@ -305,6 +305,13 @@ function drawMe() {
 }
 
 const stateOf = p => { const e = p.entries[p.entries.length - 1]; return !e ? 'none' : e.status !== 'Present' ? 'off' : e.open ? 'on' : 'done'; };
+/** Newest or oldest check-in first; people without a check-in go last either way. */
+function byTime(x, y) {
+  if (S.sort !== 'new' && S.sort !== 'old') return 0;
+  const t = p => (p.entries[p.entries.length - 1] || {}).in || '', a = t(x), b = t(y);
+  return a === b ? 0 : !a ? 1 : !b ? -1 : (a < b ? -1 : 1) * (S.sort === 'new' ? -1 : 1);
+}
+const sortBox = (id, k, list) => `<select id="${id}" data-ch="${k}" aria-label="Sort" style="flex:1 1 130px;margin:0">${list.map(([v, n]) => `<option value="${v}"${v === (S[k] || '') ? ' selected' : ''}>${n}</option>`).join('')}</select>`;
 function drawToday() {
   const b = S.board; if (!b) return wait;
   const areas = [...new Set([...S.home.areas.map(a => a.name), ...b.staff.map(p => p.area).filter(Boolean)])];
@@ -314,7 +321,7 @@ function drawToday() {
   const n = k => scoped.filter(p => stateOf(p) === k).length;
   const rank = { on: 0, none: 1, done: 2, off: 3 };
   const list = scoped.filter(p => (!S.state || stateOf(p) === S.state) && (p.name + ' ' + p.id).toLowerCase().includes(S.find.toLowerCase()))
-    .sort((x, y) => rank[stateOf(x)] - rank[stateOf(y)] || x.name.localeCompare(y.name));
+    .sort((x, y) => byTime(x, y) || (S.sort ? 0 : rank[stateOf(x)] - rank[stateOf(y)]) || x.name.localeCompare(y.name));
   return `${S.home.waiting ? `<button class="main" data-do="confirmFaces" style="margin-bottom:14px">Confirm ${S.home.waiting} new ${S.home.waiting === 1 ? 'photo' : 'photos'}</button>` : ''}<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
       <input id="t-date" data-ch="date" type="date" value="${b.date}" max="${b.today}" aria-label="Date" style="flex:1;margin:0">
       <button data-do="day" data-v="1" aria-label="Next day"${b.date >= b.today ? ' disabled' : ''}>›</button></div>
@@ -323,7 +330,8 @@ function drawToday() {
     <div class="counts">${[['on', 'On duty'], ['done', 'Finished'], ['off', 'Absent, leave'], ['none', 'Not marked']].map(([k, v]) => `<button data-do="stat" data-v="${k}" aria-pressed="${k === S.state}"><b${k === 'on' ? ' class="good"' : ''}>${n(k)}</b>${v}</button>`).join('')}</div>
     <div class="row"><input id="t-find" data-in="find" type="search" placeholder="Search name or ID" aria-label="Search" value="${esc(S.find)}" style="flex:2 1 100%;margin:0">
       <select id="t-shift" data-ch="shift" aria-label="Shift" style="flex:1 1 130px;margin:0"><option value="">All shifts</option>${shiftOpts(S.shift)}</select>
-      <select id="t-state" data-ch="state" aria-label="Show" style="flex:1 1 130px;margin:0">${[['', 'Everyone'], ['on', 'On duty'], ['none', 'Not marked'], ['done', 'Finished'], ['off', 'Absent or leave']].map(([k, v]) => `<option value="${k}"${k === S.state ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
+      <select id="t-state" data-ch="state" aria-label="Show" style="flex:1 1 130px;margin:0">${[['', 'Everyone'], ['on', 'On duty'], ['none', 'Not marked'], ['done', 'Finished'], ['off', 'Absent or leave']].map(([k, v]) => `<option value="${k}"${k === S.state ? ' selected' : ''}>${v}</option>`).join('')}</select>
+      ${sortBox('t-sort', 'sort', [['', 'Sort: on duty first'], ['name', 'Sort: name'], ['new', 'Sort: latest check-in'], ['old', 'Sort: earliest check-in']])}</div>
     <ul id="people" style="margin-top:8px">${list.map(p => {
       const e = p.entries[p.entries.length - 1], bad = p.entries.flatMap(flags);
       return `<li><button class="has" data-do="person" data-v="${esc(p.id)}">${face(p.name, stateOf(p))}<b>${esc(p.name)}</b><span class="end ${e && e.open ? 'good' : ''}">${e ? esc(span(e)) : 'Not marked'}</span>
@@ -385,12 +393,14 @@ function askFace() {
     <p class="soft" style="margin-top:12px">You can still mark attendance if you do not agree.</p>`);
 }
 
-const monthList = () => S.report.staff.filter(p => within(p.area, S.filter) && (!S.agency || p.agency === S.agency));
+const monthList = () => S.report.staff.filter(p => within(p.area, S.filter) && (!S.agency || p.agency === S.agency))
+  .sort((x, y) => (S.sortMonth ? y.hours - x.hours : 0) || x.name.localeCompare(y.name));
 function drawMonth() {
   const r = S.report; if (!r) return wait;
   const list = monthList(), most = Math.max(1, ...list.map(p => p.present)), firms = [...new Set(r.staff.map(p => p.agency).filter(Boolean))].sort();
   return `<div class="row"><label>Month<input id="m-month" data-ch="month" type="month" value="${r.month}"></label>
     <label>Area<select id="m-area" data-ch="filter"><option value="">All areas</option>${areaOpts(S.home.areas.map(a => a.name), S.filter)}</select></label>${firms.length ? `<label>Agency<select id="m-agency" data-ch="agency"><option value="">All agencies</option>${opts(firms, S.agency)}</select></label>` : ''}</div>
+    <div class="row">${sortBox('m-sort', 'sortMonth', [['', 'Sort: name'], ['hours', 'Sort: most hours']])}</div>
     <ul>${list.map(p => `<li><div class="plain has">${face(p.name)}<b>${esc(p.name)}</b><span class="end"><b>${p.present}</b> ${p.present === 1 ? 'day' : 'days'}</span>
       <small>${esc(p.id)}${p.area ? ', ' + esc(p.area) : ''}</small><small class="end">${p.hours} h</small>
       ${p.present || p.absent || p.leave || p.missed ? `<small style="grid-column:2/-1">${[...['A', 'B', 'C', 'G'].map(k => p.shifts && p.shifts[k] && (k === 'G' ? 'General: ' : 'Shift ' + k + ': ') + p.shifts[k]), p.late && p.late + ' late', p.early && p.early + ' left early', p.absent && p.absent + ' absent', p.leave && p.leave + ' leave', p.missed && p.missed + ' without check-out'].filter(Boolean).join(', ')}</small>` : ''}<div class="meter"><i style="width:${Math.round(100 * p.present / most)}%"></i></div></div></li>`).join('') || '<li><p class="soft" style="padding:16px 0;margin:0">Nothing for this month.</p></li>'}</ul>
@@ -401,11 +411,40 @@ const callLink = (s, t) => s && s.mobile ? `<a class="btn call" href="tel:+91${e
 function drawStaff() {
   if (!S.admin) return wait;
   const q = S.findStaff || '', on = S.admin.staff.filter(s => s.active), left = on.filter(s => !s.pin).length, own = S.home.me.role === 'Owner';
-  return `${own ? '<button class="main" data-do="editStaff" data-v="">Add a person</button>' : ''}
+  return `${own ? '<button class="main" data-do="editStaff" data-v="">Add a person</button>' : ''}${own && S.admin.change && S.admin.change.mine ? ` <button data-do="changePass">${S.admin.change.set ? 'Change' : 'Set'} the password for ID and phone changes</button>` : ''}
     <p class="soft" style="margin-top:12px">${on.length} people${left ? ', ' + left + ' have not chosen a PIN yet' : ''}.</p>
     <input id="s-find" data-in="findStaff" type="search" placeholder="Search name, ID, phone or agency" aria-label="Search staff" value="${esc(q)}">
     <ul id="stafflist" style="margin-top:10px">${S.admin.staff.filter(s => (s.name + ' ' + s.id + ' ' + s.mobile + ' ' + s.agency).toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.active - a.active || a.name.localeCompare(b.name)).map(s =>
     `<li class="tel">${own ? `<button class="has" data-do="editStaff" data-v="${esc(s.id)}">` : '<div class="plain has">'}${face(s.name, s.role === 'Staff' ? '' : 'on')}<b>${esc(s.name)}</b><small>${esc(s.id)}${s.agency ? ', ' + esc(s.agency) : ''}${s.area ? ', ' + esc(s.area) : ''}</small>${s.mobile ? `<span class="num">${esc(s.mobile)}</span>` : ''}${!s.active || s.role !== 'Staff' || !s.pin ? `<span>${!s.active ? '<span class="tag">Removed</span>' : (s.role === 'Staff' ? '' : `<span class="tag good">${esc(s.role)}</span>`) + (s.pin ? '' : '<span class="tag bad">PIN not set</span>')}</span>` : ''}${own ? '</button>' : '</div>'}${callLink(s)}</li>`).join('')}</ul>`;
+}
+/* IDs and phone numbers stay locked. Password, then the new values, then old and new side by side, then save.
+   An older server sends no "change", and then none of this shows. */
+let unlocked = null;
+function changePass() {
+  pop(`<h2>Password for ID and phone changes</h2><p>An owner must type this before a staff ID or phone number can change. Only you can set it. Share it with another owner only if they should make these changes.</p>
+    <form data-form="changePassword">${S.admin.change.set ? '<label>Present password<input name="old" type="password" autocomplete="off" required></label>' : ''}
+    <label>New password (at least 6 characters)<input name="next" type="password" autocomplete="new-password" minlength="6" maxlength="60" required></label>
+    <label>Same password again<input name="again" type="password" autocomplete="new-password" required></label>
+    <p class="bad" data-err></p><button class="main">Save</button></form>`);
+}
+function changeAsk(id) {
+  const s = S.admin.staff.find(x => x.id === id), c = S.admin.change;
+  if (!c.set) return c.mine ? changePass() : pop(`<h2>Locked</h2><p>${esc(c.owner)} must set the password for ID and phone changes first.</p>`);
+  pop(`<h2>Change ID or phone number</h2><p>${esc(s.name)}, ${esc(s.id)}</p><form data-form="unlock" data-id="${esc(id)}">
+    <label>Password for ID and phone changes<input name="change" type="password" autocomplete="off" required></label><p class="bad" data-err></p><button class="main">Unlock</button></form>`);
+}
+function changeForm(u) {
+  const s = S.admin.staff.find(x => x.id === u.id);
+  pop(`<h2>Change ID or phone number</h2><p>${esc(s.name)}</p><form data-form="changeReview">
+    <label>Staff ID<input name="newId" value="${esc(u.newId)}" autocapitalize="characters" autocomplete="off" required></label>
+    <label>Mobile number<input name="mobile" type="tel" value="${esc(u.mobile)}" autocomplete="off"></label>
+    <p class="bad" data-err></p><button class="main">Check the change</button></form>`);
+}
+function changeReview(u) {
+  const s = S.admin.staff.find(x => x.id === u.id), line = (n, a, b) => a === b ? '' : `<h3>${n}</h3><p>Now: <b>${esc(a || 'none')}</b><br>New: <b class="good">${esc(b || 'none')}</b></p>`;
+  pop(`<h2>Save this change?</h2><p>${esc(s.name)}</p>${line('Staff ID', s.id, u.newId)}${line('Mobile number', s.mobile || '', u.mobile)}
+    ${u.newId !== s.id ? '<p class="soft">Past attendance moves to the new ID. The PIN stays the same, and they sign in again with the new ID.</p>' : ''}
+    <form data-form="changeContact"><p class="bad" data-err></p><div class="row"><button class="main">Yes, save</button><button type="button" data-do="changeBack">Go back</button></div></form>`);
 }
 function editStaff(id) {
   const s = S.admin.staff.find(x => x.id === id) || { id: '', name: '', role: 'Staff', area: '', active: true };
@@ -414,7 +453,8 @@ function editStaff(id) {
     <label>Staff ID<input name="id" value="${esc(s.id)}" autocapitalize="characters" required${id ? ' readonly' : ''}></label>
     <label>${id && s.pin ? 'New PIN (leave empty to keep the old one)' : 'PIN (4 to 8 digits)'}<input name="pin" inputmode="numeric" autocomplete="off"></label>
     <p><button type="button" data-do="randomPin">Make a random PIN</button>${id && s.pin && s.role === 'Staff' && s.mobile ? ` <button type="button" data-do="clearPin" data-v="${esc(id)}">Let them choose a new PIN</button>` : ''}</p>
-    <label>Mobile number<input name="mobile" type="tel" value="${esc(s.mobile || '')}"></label>
+    <label>Mobile number<input name="mobile" type="tel" value="${esc(s.mobile || '')}"${id && S.admin.change ? ' readonly' : ''}></label>
+    ${id && S.admin.change ? `<p><button type="button" data-do="changeAsk" data-v="${esc(id)}">Change ID or phone number</button></p>` : ''}
     <p class="soft"><small>Staff can choose their own first PIN with their ID and this number, so you can leave the PIN empty.</small></p>
     <label>Agency<input name="agency" value="${esc(s.agency || '')}"></label>
     <label>Usual area<select name="area"><option value="">Any area</option>${areaOpts(S.admin.areas.filter(a => a.active).map(a => a.name), s.area)}</select></label>
@@ -425,7 +465,8 @@ function editStaff(id) {
     <p class="bad" data-err></p><button class="main">Save</button></form>
     ${id && s.active && s.role !== 'Viewer' ? `<h3>Registered face</h3><p>${s.agreed === 'no' ? 'This person has not agreed to the face check.' : s.faces ? s.faces + (s.faces === 1 ? ' photo is' : ' photos are') + ' registered.' : 'None yet. Their first photos will wait for you to confirm.'}</p>
       ${s.agreed === 'no' ? '' : `<label>Add a clear front photo, with their agreement<input type="file" accept="image/*" data-ch="faceFile" data-id="${esc(id)}"></label>`}
-      ${s.faces ? `<button data-do="faceReset" data-v="${esc(id)}">Clear and start again</button>` : ''}` : ''}`);
+      ${s.faces ? `<button data-do="faceReset" data-v="${esc(id)}">Clear and start again</button>` : ''}` : ''}
+    ${(l => l.length ? `<h3>Changes to ID and phone</h3>${l.map(c => `<p><small>${nice(c.at.slice(0, 10))}, ${clock(c.at)}: ${esc(c.what)} changed from ${esc(c.from || 'none')} to ${esc(c.to || 'none')} by ${esc(c.by)}</small></p>`).join('')}` : '')(id ? (S.admin.changes || []).filter(c => c.id === id).reverse() : [])}`);
 }
 function drawAreas() {
   if (!S.admin) return wait;
@@ -706,6 +747,9 @@ const DO = {
     await call('cancel', { key: v }); await saved();
   },
   editStaff: v => editStaff(v),
+  changePass: () => changePass(),
+  changeAsk: v => changeAsk(v),
+  changeBack: () => changeForm(unlocked),
   stat: v => { S.state = S.state === v ? '' : v; draw(); },
   install: async () => {
     if (!ask) return pop('<h2>Add to your home screen</h2><p>1. Tap the Share button in Safari.</p><p>2. Choose "Add to Home Screen".</p><p>3. Tap Add. Open the app from its icon after that.</p>');
@@ -757,6 +801,29 @@ const FORMS = {
   },
   createOwner: async d => { setToken((await call('createOwner', d)).token); await enter(); await go('staff'); },
   setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out, shift: d.shift }); await saved(); },
+  changePassword: async d => {
+    if (d.next !== d.again) throw new Error('The two passwords are not the same.');
+    await call('changePassword', { old: d.old, next: d.next }); await saved();
+  },
+  unlock: async (d, f) => {
+    await call('unlock', { change: d.change });
+    const s = S.admin.staff.find(x => x.id === f.dataset.id);
+    changeForm(unlocked = { id: s.id, newId: s.id, mobile: s.mobile || '', change: d.change });
+  },
+  changeReview: async d => {
+    const s = S.admin.staff.find(x => x.id === unlocked.id);
+    unlocked.newId = d.newId.toUpperCase().replace(/[^A-Z0-9-]/g, '').replace(/^-+/, '').slice(0, 20);
+    unlocked.mobile = d.mobile.replace(/\D/g, '').replace(/^(0|91)(?=\d{10}$)/, '');
+    if (!unlocked.newId) throw new Error('Enter an ID using letters and numbers.');
+    if (unlocked.mobile && unlocked.mobile.length !== 10) throw new Error('The mobile number must have 10 digits.');
+    if (unlocked.newId === s.id && unlocked.mobile === (s.mobile || '')) throw new Error('Nothing was changed.');
+    changeReview(unlocked);
+  },
+  changeContact: async () => {
+    const r = await call('changeContact', unlocked); unlocked = null;
+    if (r && r.token) { setToken(r.token); S.home = await call('home'); $('#sub').textContent = 'Drishti · ' + S.home.me.role + ' · ' + S.home.me.id; }
+    await saved();
+  },
   saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); if (d.pin && d.active !== '') showLogin(d); },
   saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); S.home = await call('home'); await saved(); },
 };
