@@ -33,6 +33,7 @@ h3{font-size:17px;margin:22px 0 8px}
 main{padding:18px max(5vw,16px) 60px}
 @media(min-width:960px){main{padding-inline:0}}
 p{margin:0 0 12px}.soft{color:var(--soft)}.bad{color:var(--bad)}.good{color:var(--in)}
+.voice{min-height:38px;padding:7px 14px;font-size:14px;border-radius:99px}
 button,.btn{font:600 16px/1.2 "Red Hat Text",system-ui,sans-serif;min-height:44px;padding:10px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:transform .12s,background .15s}
 button:active,.btn:active{transform:scale(.98)}
 button svg,.btn svg{width:20px;height:20px;flex:none}
@@ -115,7 +116,7 @@ body.out main{max-width:460px;margin-top:-56px;padding:0 16px 40px;position:rela
 <dialog id="sheet"><div class="in"></div></dialog>
 <dialog id="cam" aria-label="Take live photo"><div class="stage">
   <div class="view"><video playsinline muted autoplay></video><div class="ring"></div><img alt="Your photo" hidden></div>
-  <div class="foot"><div class="say" role="status"></div><small></small><div class="row"><button data-do="camCancel">Cancel</button><button data-do="camRetake" hidden>Take again</button><button class="main" data-do="camSend" hidden>Send</button></div></div>
+  <div class="foot"><div class="say" role="status"></div><small></small><div class="row"><button data-do="camCancel">Cancel</button><button data-do="camRetake" hidden>Take again</button><button class="main" data-do="camSend" hidden>Send / भेजें</button></div></div>
 </div></dialog>
 <div id="toast" role="status" hidden></div>
 
@@ -181,7 +182,8 @@ function flags(e) {
   const f = [];
   if (e.inFar) f.push('Checked in ' + dist(+e.inFar) + ' away from ' + e.area);
   if (e.outFar) f.push('Checked out ' + dist(+e.outFar) + ' away from ' + e.area);
-  for (const [w, n] of [['in', 'Check-in'], ['out', 'Check-out']]) {
+  if (e.backFar) f.push('Came back ' + dist(+e.backFar) + ' away from ' + e.area);
+  for (const [w, n] of [['in', 'Check-in'], ['out', 'Check-out'], ['back', 'Return']]) {
     const c = (e[w + 'Check'] || '').split(';'), has = k => c.some(x => x.split(' ')[0] === k);
     if (has('notme')) f.push(n + ' photo is not this person, says the owner');
     if (has('mismatch')) f.push(n + ' face does not match the registered photo');
@@ -190,7 +192,8 @@ function flags(e) {
   }
   const mins = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '') : m + ' min';
   if (e.late) f.push('Late by ' + mins(e.late));
-  if (e.early) f.push('Left ' + mins(e.early) + ' early');
+  if (e.early) f.push('Left ' + mins(e.early) + ' early' + (e.reason ? ': ' + e.reason : ''));
+  if (e.away > 15) f.push('Was checked out for ' + mins(e.away) + ' in between');
   if (e.over) f.push('Shift ended at ' + e.over + ', not checked out yet');
   if (e.missed) f.push('No check-out');
   return f;
@@ -252,9 +255,13 @@ function firstRun() {
 }
 
 /* ---- main screens ---- */
+async function home() {
+  S.home = await call('home');
+  if (S.home.now) S.clock = Date.parse(S.home.now.replace(' ', 'T') + ':30Z') - Date.now();   // the server's clock, to the half minute
+}
 async function enter() {
   S = fresh(); app.innerHTML = '<p class="soft">Opening…</p>';
-  S.home = await call('home'); document.body.className = '';
+  await home(); document.body.className = '';
   const mine = S.home.me.area, last = store.get('area') || '';
   S.area = mine && !within(last, mine) ? mine : last;
   S.tab = S.home.me.role === 'Staff' ? 'me' : 'today';
@@ -263,7 +270,7 @@ async function enter() {
 }
 async function go(tab) {
   S.tab = tab; draw();
-  if (tab === 'me') S.home = await call('home');
+  if (tab === 'me') await home();
   if (tab === 'today') S.board = await call('board', { date: S.date || '' });
   if (tab === 'month') S.report = await call('report', { month: S.month || '' });
   if (tab === 'staff' || tab === 'areas') S.admin = await call(S.home.me.role === 'Owner' ? 'admin' : 'people');
@@ -285,21 +292,52 @@ function draw() {
   const body = { me: drawMe, today: drawToday, month: drawMonth, staff: drawStaff, areas: drawAreas }[S.tab];
   app.innerHTML = (tabs.length ? `<nav>${tabs.map(([k, n]) => `<button data-do="tab" data-v="${k}"${k === S.tab ? ' aria-current="page"' : ''}>${icon(k)}${n}</button>`).join('')}</nav>` : '') + `<div id="body">${S.tab === 'me' || S.tab === 'today' ? getApp() : ''}${body()}</div>`;
 }
+/** What a check-out now would be. Follows timing_ and leave_ on the server, which has the last word.
+    An older server does not send the time, so then the phone's clock is used and a clock that is clearly wrong blocks nobody. */
+function leaving(o) {
+  const t = (S.home.shifts || {})[o.shift]; if (!t) return { early: 0 };
+  const ms = x => Date.parse(x.replace(' ', 'T') + ':00Z'), now = Date.now() + (S.clock || 198e5);
+  const at = new Date(now).toISOString(), m = x => +x.slice(11, 13) * 60 + +x.slice(14, 16);
+  let end = t;
+  if (!o.shiftSet && m(o.in) >= 405 && m(o.in) <= 495 && at.slice(0, 10) === o.in.slice(0, 10)) end = S.home.shifts[m(at) >= 780 && m(at) <= 960 ? 'A' : m(at) > 960 && m(at) <= 1200 ? 'G' : o.shift];
+  const to = (end[1] <= end[0] ? move(o.date, 1) : o.date) + ' ' + end[1], since = Math.floor((now - ms(o.in)) / 6e4), early = Math.round((ms(to) - now) / 6e4);
+  return { early: early > 15 ? early : 0, ends: end[1], since, wait: since >= 0 && since < 60, opens: new Date(ms(o.in) + 36e5).toISOString().slice(11, 16) };
+}
+const HINDI = { 'Not well': 'तबीयत ठीक नहीं', 'Family or personal emergency': 'घर का या निजी ज़रूरी काम', 'Work finished': 'काम पूरा हो गया', 'Sent by my in-charge': 'इंचार्ज ने भेजा' };
+/** Asks before an early check-out. Returns true when nothing needs asking. */
+function mayLeave() {
+  const o = S.home.open, l = leaving(o);
+  if (!l.early) return true;
+  const stay = '<button type="button" class="main big" data-do="close">No, I am on duty<br>नहीं, मैं ड्यूटी पर हूँ</button>';
+  speak(l.wait ? 'wait' : 'early');
+  if (l.wait) {
+    pop(`<h2>You are on duty</h2><h2>आप ड्यूटी पर हैं</h2><p>You checked in at ${clock(o.in)}. Your attendance is marked. Check out when your shift ends at <b>${l.ends}</b>.</p>
+      <p>आपकी हाज़िरी ${clock(o.in)} बजे लग चुकी है। शिफ्ट खत्म होने पर <b>${l.ends}</b> बजे चेक-आउट करें।</p>
+      <p class="soft">Check-out opens at ${l.opens}. If you must leave before that, tell your officer.<br>चेक-आउट ${l.opens} बजे के बाद खुलेगा। अभी जाना ज़रूरी हो तो अपने अधिकारी को बताएँ।</p>`);
+    return false;
+  }
+  const ask = S.home.reasons;
+  pop(`<h2>Are you really leaving now?</h2><h2>क्या आप सच में अभी जा रहे हैं?</h2><p>Your shift ends at <b>${l.ends}</b>.<br>आपकी शिफ्ट <b>${l.ends}</b> बजे खत्म होगी।</p>${stay}
+    <form data-form="leave" style="margin-top:20px">${ask ? `<label>Why are you leaving early? जल्दी जाने का कारण<select name="reason" required><option value="">Choose / चुनें</option>${ask.map(r => `<option value="${esc(r)}">${esc(r)}${HINDI[r] ? ' / ' + HINDI[r] : ''}</option>`).join('')}<option value="*">Another reason / दूसरा कारण</option></select></label>
+    <label id="l-other" hidden>Write the reason / कारण लिखें<input name="other" maxlength="80"></label>` : ''}<p class="bad" data-err></p><button>Yes, check out / हाँ, चेक-आउट करें</button></form>`);
+  return false;
+}
 const wait = '<p class="soft">Loading…</p>';
 
 const nowIST = () => new Date(Date.now() + 198e5).toISOString();
 const ago = t => { const m = Math.max(0, Math.round((Date.now() - Date.parse(t.replace(' ', 'T') + ':00+05:30')) / 6e4)); return (m >= 60 ? Math.floor(m / 60) + ' h ' : '') + m % 60 + ' min'; };
 setInterval(() => { const n = $('#now'); if (n) n.textContent = nowIST().slice(11, 16); }, 5000);
 function drawMe() {
-  const h = S.home, o = h.open;
+  const h = S.home, o = h.open, l = o ? leaving(o) : {};
   const list = h.recent.map(e => `<li><div class="plain"><b>${nice(e.date)}</b><span class="end">${esc(span(e))}</span>
     <small>${esc([shiftName(e.shift), e.area].filter(Boolean).join(' · '))}</small><small class="end">${e.hours !== '' ? esc(e.hours) + ' h' : e.missed ? 'No check-out' : ''}</small></div></li>`).join('');
-  return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})</div>
-      <button class="main big" data-do="punch" data-v="out">${icon('me')}Take photo and check out</button>`
+  return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})${l.early ? `<p style="margin:12px 0 0">Attendance is marked. Check out at ${l.ends}, when your shift ends.<br>हाज़िरी लग गई है। शिफ्ट खत्म होने पर ${l.ends} बजे चेक-आउट करें।</p>` : ''}</div>
+      <button class="${l.early ? '' : 'main '}big" data-do="punch" data-v="out">${icon('me')}Take photo and check out</button>`
     : `<div class="duty">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>Not checked in</strong>Choose where you are working.</div>
       ${groups(h.areas.map(a => a.name)).map(([g, l]) => `<div class="place" role="group" aria-label="${esc(g)}">${l[0] === g ? '' : `<b>${esc(g)}</b>`}<div class="row chips">${l.map(n => `<button data-do="area" data-v="${esc(n)}" aria-pressed="${n === S.area}">${esc(short(n))}</button>`).join('')}</div></div>`).join('') || '<p class="soft">No areas have been added yet.</p>'}
       <button class="main big" data-do="punch" data-v="in"${places(h.areas.map(a => a.name)).includes(S.area) ? '' : ' disabled'}>${icon('me')}Take photo and check in</button>`)
     + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by the people who manage attendance.</p>
+    <p>${voiceButton()}</p>
     ${h.agreed ? `<p class="soft">Face check is ${h.agreed === 'yes' ? 'on' : 'off'}. <button data-do="askFace">Change</button></p>` : ''}
     <h2>Recent</h2>${list ? `<ul>${list}</ul>` : '<p class="soft">Your check-ins will show here.</p>'}`;
 }
@@ -353,13 +391,13 @@ function person(id) {
   const self = id === S.home.me.id;
   pop(`<h2>${esc(p.name)}</h2><p class="soft">${esc(p.id)}, ${nice(d)}</p><p id="p-call" data-id="${esc(id)}" hidden></p>${p.face ? `<div class="shots"><div><img data-face="${esc(p.id)}" alt="Registered photo of ${esc(p.name)}"><b>Registered photo</b></div></div>` : ''}` + p.entries.map(e => {
     const shot = w => {
-      const g = e[w + 'Gps'].split(','), t = clock(e[w]);
-      if (!t) return '';
-      return `<div>${e[w + 'Photo'] ? `<img data-photo="${esc(e.key)}" data-w="${w}" alt="${w === 'in' ? 'Check-in' : 'Check-out'} photo of ${esc(p.name)}">` : ''}
-        <b>${w === 'in' ? 'In' : 'Out'} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
+      const t = clock(e[w]); if (!t) return '';
+      const g = e[w + 'Gps'].split(',');
+      return `<div>${e[w + 'Photo'] ? `<img data-photo="${esc(e.key)}" data-w="${w}" alt="${{ in: 'Check-in', out: 'Check-out', back: 'Return' }[w]} photo of ${esc(p.name)}">` : ''}
+        <b>${{ in: 'In', out: 'Out', back: 'Back' }[w]} ${t}</b><br>${g.length > 1 ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(g[0] + ',' + g[1])}" target="_blank" rel="noopener">Open on map</a><br><small>${esc(g[0])}, ${esc(g[1])} (within ${esc(g[2])} m)</small>` : '<small>No photo or location</small>'}</div>`;
     };
     return `<h3>${esc(e.status === 'Present' ? e.area : e.status)}</h3>${e.shift ? `<p><span class="tag good">${shiftName(e.shift)}, ${hoursOf(e.shift)}</span>${e.shiftSet ? ' <small>set by hand</small>' : ''}</p>` : ''}${flags(e).map(f => `<p class="bad">${esc(f)}</p>`).join('')}
-      <div class="shots">${shot('in')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
+      <div class="shots">${shot('in')}${shot('back')}${shot('out')}</div>${/declined/.test(e.inCheck + e.outCheck) ? '<p><small>Face not compared, because this person has not agreed to the face check.</small></p>' : ''}${/pending/.test(e.inCheck + e.outCheck) ? '<p><small>A photo was not compared yet. This happens when the page is closed straight after sending, or on a slow connection.</small></p>' : ''}${e.note ? `<p><small>${esc(e.note)}</small></p>` : ''}
       ${!edit ? '' : e.status === 'Present' && !self ? `<form data-form="setTimes" data-key="${esc(e.key)}"><div class="row"><label>In<input name="in" type="time" value="${clock(e.in)}" required></label><label>Out<input name="out" type="time" value="${clock(e.out)}"></label></div>
         <label>Shift<select name="shift"><option value="">Worked out from the times</option>${shiftOpts(e.shiftSet ? e.shift : '')}</select></label><p class="bad" data-err></p>
         <div class="row"><button>Save</button>${e.open ? `<button type="button" data-do="mark" data-id="${esc(id)}" data-v="Out">Check out now</button>` : ''}<button type="button" data-do="cancel" data-v="${esc(e.key)}">Remove entry</button></div></form>`
@@ -493,6 +531,39 @@ function pop(html) {
   sheet.scrollTop = 0;
 }
 
+/* ---- Hindi voice: recorded clips, because many phones have no Hindi voice of their own ---- */
+const CLIPS = ['in', 'out', 'back', 'noin', 'noout', 'face', 'near', 'blink', 'send', 'far', 'early', 'wait', 'gps', 'cam'];
+const SPOKEN = { 'Put your face in the circle': 'face', 'Come closer': 'near', 'Close your eyes, then open them': 'blink', 'The camera is off': 'cam', 'Location is off': 'gps', 'Your location was not found': 'gps' };
+const voiceOn = () => store.get('voice') !== 'off';
+let sound = null, playing = null, cued = '', cueT; const clips = {}, spokenAt = {};
+/** Phones only allow sound that began with a tap, so this runs inside the first one. Later clips then play by themselves. */
+function wakeSound() {
+  if (!voiceOn()) return;
+  try {
+    const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+    sound = sound || new A();
+    if (sound.state !== 'running') sound.resume().catch(() => {});
+    CLIPS.forEach(k => { clips[k] = clips[k] || fetch('voice/' + k + '.mp3').then(r => { if (!r.ok) throw new Error(k); return r.arrayBuffer(); }).then(b => new Promise((ok, no) => sound.decodeAudioData(b, ok, no))).catch(() => { delete clips[k]; }); });
+  } catch (e) {}
+}
+/** Plays now and stops what was playing. Nothing waits for it, and a failure stays silent. */
+async function speak(k) {
+  clearTimeout(cueT); cued = k;
+  if (!voiceOn() || !sound || !clips[k]) return;
+  const asked = speak.last = {}, b = await clips[k];
+  if (!b || speak.last !== asked || !voiceOn()) return;
+  hush(); spokenAt[k] = Date.now();
+  try { playing = sound.createBufferSource(); playing.buffer = b; playing.connect(sound.destination); playing.start(); } catch (e) {}
+}
+function hush() { try { if (playing) playing.stop(); } catch (e) {} playing = null; }
+/** For camera steps, which change many times a second: speaks once a step has lasted, and not again for 7 seconds. */
+function cue(k) {
+  if (!k || k === cued) return;
+  cued = k; clearTimeout(cueT);
+  cueT = setTimeout(() => { if (Date.now() - (spokenAt[k] || 0) > 7000) speak(k); }, 350);
+}
+const voiceButton = () => `<button type="button" class="voice" data-do="voice" aria-pressed="${voiceOn()}">${voiceOn() ? '🔊 आवाज़ चालू' : '🔇 आवाज़ बंद'}</button>`;
+
 /* ---- live photo ---- */
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -585,8 +656,8 @@ function tooFar(me) {
   const d = Math.round(12742000 * Math.asin(Math.sqrt(h)));
   return d - Math.min(200, me.pos.acc || 0) > +a.radius ? d : 0;
 }
-const sayFar = (me, d) => say(`You are about ${dist(d)} from ${me.area}`, 'Check-in works only at the place itself. If you are there, turn on precise location for this app and stand in the open.');
-function say(a, b) { $('.say', cam).textContent = a; $('small', cam).textContent = b || ''; }
+const sayFar = (me, d) => { say(`You are about ${dist(d)} from ${me.area}`, 'Check-in works only at the place itself. If you are there, turn on precise location for this app and stand in the open.'); cue('far'); };
+function say(a, b) { $('.say', cam).textContent = a; $('small', cam).textContent = b || ''; cue(SPOKEN[a]); }
 function camButtons(done) { $('[data-do=camSend]', cam).hidden = !done; $('[data-do=camRetake]', cam).hidden = !done; $('.view img', cam).hidden = !done; $('.ring', cam).hidden = done; }
 function camStop() {
   if (!shot) return;
@@ -595,7 +666,7 @@ function camStop() {
   if (shot.watch != null) navigator.geolocation.clearWatch(shot.watch);
   $('video', cam).srcObject = null;
 }
-function camClose() { camStop(); shot = null; if (cam.open) cam.close(); }
+function camClose() { camStop(); clearTimeout(cueT); hush(); cued = ''; shot = null; if (cam.open) cam.close(); }
 
 async function takePhoto(kind, area) {
   camStop();
@@ -677,7 +748,7 @@ async function finish(me, cv, on) {
   me.photo = cv.toDataURL('image/jpeg', .75);
   if (me.watch != null) navigator.geolocation.clearWatch(me.watch);
   $('.view img', cam).src = me.photo;
-  camButtons(true);
+  camButtons(true); cue('send');
   say(me.kind === 'in' ? 'Check in at ' + me.area + '?' : 'Check out from ' + me.area + '?', 'Location found, within ' + Math.round(me.fix.acc) + ' m');
 }
 function demoPhoto(me) {
@@ -699,32 +770,37 @@ async function review(me, key) {
 }
 async function sendPhoto(b) {
   const me = shot; if (!me || !me.photo) return;
-  if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { return say('Not sent', e.message); } }
+  if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { speak('no' + me.kind); return say('Not sent', e.message); } }
   b.disabled = true; say('Sending', 'Keep this page open.');
   try {
-    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, later: true });
-    camClose(); setTimeout(() => review(me, e.key), 600); toast(me.kind === 'in' ? `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
+    const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, later: true, ...(me.kind === 'out' && S.reason ? { reason: S.reason } : {}) });
+    camClose(); speak(me.kind === 'out' ? 'out' : e.back ? 'back' : 'in'); setTimeout(() => review(me, e.key), 600); toast(me.kind === 'in' ? e.back ? `Welcome back. Your shift from ${clock(e.in)} continues.` : `Checked in at ${e.area}, ${clock(e.in)}` : `Checked out at ${clock(e.out)}, ${e.hours} hours`);
     await go(S.tab);
   } catch (e) {
     me.ticket = '';
     if (shot === me) say('Not sent', e.message);
     // The reply can be lost after the entry was saved, so check before anyone sends twice.
-    try { const h = await call('home'); if (!!h.open === (me.kind === 'in')) { camClose(); toast(me.kind === 'in' ? 'You are checked in.' : 'You are checked out.'); await go(S.tab); } } catch (x) {}
+    let done = false;
+    try { const h = await call('home'); done = !!h.open === (me.kind === 'in'); if (done) { camClose(); speak(me.kind); toast(me.kind === 'in' ? 'You are checked in.' : 'You are checked out.'); await go(S.tab); } } catch (x) {}
+    if (!done) speak('no' + me.kind);
   } finally { b.disabled = false; }
 }
 
 /* ---- actions ---- */
 const DO = {
   signout: () => signOut(),
+  voice: (v, b) => { store.set('voice', voiceOn() ? 'off' : 'on'); if (voiceOn()) { wakeSound(); speak('in'); } else { speak.last = null; hush(); } b.outerHTML = voiceButton(); },
   tab: v => go(v),
   area: v => { S.area = v; store.set('area', v); draw(); },
   punch: v => {
     if (!S.home.agreed) { S.next = v; return askFace(); }
+    S.reason = '';
+    if (v === 'out' && !mayLeave()) return;
     return takePhoto(v, v === 'in' ? S.area : S.home.open.area);
   },
   askFace: () => { S.next = ''; askFace(); },
   agree: async v => {
-    await call('agree', { yes: !!v }); S.home = await call('home'); sheet.close(); draw();
+    await call('agree', { yes: !!v }); await home(); sheet.close(); draw();
     const k = S.next; S.next = ''; if (k) return DO.punch(k);
   },
   confirmFaces: () => confirmFaces(),
@@ -801,6 +877,11 @@ const FORMS = {
   },
   createOwner: async d => { setToken((await call('createOwner', d)).token); await enter(); await go('staff'); },
   setTimes: async (d, f) => { await call('setTimes', { key: f.dataset.key, in: d.in, out: d.out, shift: d.shift }); await saved(); },
+  leave: async d => {
+    const why = d.reason === '*' ? (d.other || '').trim() : d.reason || '';
+    if (S.home.reasons && !why) throw new Error('Write the reason. कारण लिखें।');
+    S.reason = why; sheet.close(); return takePhoto('out', S.home.open.area);
+  },
   changePassword: async d => {
     if (d.next !== d.again) throw new Error('The two passwords are not the same.');
     await call('changePassword', { old: d.old, next: d.next }); await saved();
@@ -821,13 +902,14 @@ const FORMS = {
   },
   changeContact: async () => {
     const r = await call('changeContact', unlocked); unlocked = null;
-    if (r && r.token) { setToken(r.token); S.home = await call('home'); $('#sub').textContent = 'Drishti · ' + S.home.me.role + ' · ' + S.home.me.id; }
+    if (r && r.token) { setToken(r.token); await home(); $('#sub').textContent = 'Drishti · ' + S.home.me.role + ' · ' + S.home.me.id; }
     await saved();
   },
   saveStaff: async (d, f) => { await call('saveStaff', { ...d, isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await saved(); if (d.pin && d.active !== '') showLogin(d); },
-  saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); S.home = await call('home'); await saved(); },
+  saveArea: async (d, f) => { await call('saveArea', { ...d, name: (d.under ? d.under + SEP : '') + d.name.trim(), isNew: !!f.dataset.new, active: 'active' in d ? !!d.active : true }); await home(); await saved(); },
 };
 document.addEventListener('click', async ev => {
+  if (S.tab === 'me') wakeSound();
   const b = ev.target.closest('[data-do]'); if (!b || b.disabled) return;
   try { await DO[b.dataset.do](b.dataset.v, b); } catch (e) { toast(e.message); }
 });
@@ -863,6 +945,7 @@ document.addEventListener('input', ev => {
   $(list).replaceWith($(list, t));
 });
 document.addEventListener('change', async ev => {
+  if (ev.target.name === 'reason') $('#l-other').hidden = ev.target.value !== '*';
   const k = ev.target.dataset.ch, v = ev.target.value; if (!k) return;
   try {
     if (k === 'faceFile') await addFace(ev.target);
