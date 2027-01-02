@@ -108,6 +108,8 @@ body.out main{max-width:460px;margin-top:-56px;padding:0 16px 40px;position:rela
 #toast{position:fixed;left:16px;right:16px;bottom:calc(88px + env(safe-area-inset-bottom));margin:auto;max-width:520px;background:light-dark(#0b2e4f,#e8eef6);color:light-dark(#fff,#0f1b2d);padding:14px 18px;border-radius:14px;z-index:9;box-shadow:0 10px 30px #0006}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 [hidden]{display:none!important}
+#print{display:none}
+@media print{@page{size:A4 landscape;margin:8mm}body{background:#fff}body>*{display:none!important}body>#print{display:block!important;color:#000}#print section{break-after:page}#print section:last-child{break-after:auto}#print h2{margin:0 0 4px;font-size:16px}#print p{margin:0 0 8px;font-size:10px}#print table{border-collapse:collapse;width:100%;font-size:8px}#print th,#print td{border:1px solid #999;padding:2px 3px;text-align:left}#print thead{display:table-header-group}#print tr{break-inside:avoid}#print tbody tr:last-child{font-weight:700}}
 </style>
 </head>
 <body>
@@ -139,8 +141,9 @@ const fresh = () => ({ tab: '', home: null, board: null, report: null, admin: nu
 /* ---- server ---- */
 function raw(action, args) {
   if (DEMO) return Promise.resolve(window.ATTENDANCE_DEMO(action, token, args));
-  return fetch(API, { method: 'POST', body: JSON.stringify({ action, token, args: args || {} }) })
-    .then(r => r.json()).catch(() => { throw new Error('No connection. Check your internet and try again.'); });
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 60000);     // a very weak signal can hang for ever
+  return fetch(API, { method: 'POST', body: JSON.stringify({ action, token, args: args || {} }), signal: stop.signal })
+    .then(r => r.json()).catch(() => { throw Object.assign(new Error('No connection. Check your internet and try again.'), { offline: true }); }).finally(() => clearTimeout(t));
 }
 async function call(action, args) {
   const r = await raw(action, args);
@@ -151,7 +154,7 @@ async function call(action, args) {
 let toastT;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 5000); }
 function setToken(t) { token = t; if (!DEMO) store.set('token', t); }
-function signOut() { setToken(''); S = fresh(); if (sheet.open) sheet.close(); login(); }
+function signOut() { store.set('home', ''); setToken(''); S = fresh(); if (sheet.open) sheet.close(); login(); }
 
 /* ---- helpers ---- */
 const clock = t => t ? t.slice(11) : '';
@@ -190,6 +193,7 @@ function flags(e) {
     if (has('screen')) f.push(n + ' photo may be of a screen or a printed picture');
     if (has('nocheck')) f.push(n + ' face could not be compared');
   }
+  for (const w of ['in', 'out', 'back']) { const l = e[w + 'Late']; if (l) f.push({ in: 'Check-in', out: 'Check-out', back: 'Return' }[w] + ' sent late: ' + l.replace(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/g, (m, d, t) => t + ' on ' + nice(d)).replace('; phone said', ', phone said').replace('; clock changed', '. The phone clock was changed, so the time of arrival is used')); }
   if (e.posted && e.status === 'Present' && !within(e.area, e.posted)) f.push('Posted to ' + e.posted + ', marked at ' + e.area);
   const mins = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '') : m + ' min';
   if (e.late) f.push('Late by ' + mins(e.late));
@@ -278,15 +282,73 @@ function firstRun() {
 
 /* ---- main screens ---- */
 async function home() {
-  S.home = await call('home');
-  if (S.home.now) S.clock = Date.parse(S.home.now.replace(' ', 'T') + ':30Z') - Date.now();   // the server's clock, to the half minute
+  try {
+    S.home = await call('home', { phone: Date.now() }); S.off = false;
+    if (S.home.now) S.clock = Date.parse(S.home.now.replace(' ', 'T') + ':30Z') - Date.now();   // the server's clock, to the half minute
+    if (S.home.anchor) { S.mono = Date.now() - performance.now(); store.set('home', JSON.stringify({ home: S.home, clock: S.clock })); }
+  } catch (e) {
+    let was = null; try { was = JSON.parse(store.get('home')); } catch (x) {}
+    if (!e.offline || !was || was.home.me.id !== token.split('|')[0]) throw e;
+    S.home = was.home; S.clock = was.clock; S.off = true;
+  }
+  // Photos still on this phone count for what the person sees, but are shown as not accepted.
+  kept().forEach(k => { S.home.open = k.kind === 'out' ? null : Object.assign({ key: 'kept', out: '', hours: '', area: k.area, open: true, kept: true }, guess(k.taken)); });
 }
+
+/* ---- weak signal: a photo that could not be sent stays on this phone and is sent later ---- */
+const allKept = () => { try { return JSON.parse(store.get('kept') || '[]'); } catch (e) { return []; } };
+const kept = () => allKept().filter(k => S.home && k.who === S.home.me.id || !S.home && k.who === token.split('|')[0]);
+function guess(ms) {
+  const at = new Date(ms + (S.clock || 198e5)).toISOString(), m = +at.slice(11, 13) * 60 + +at.slice(14, 16), shift = m < 240 || m >= 1200 ? 'C' : m < 450 ? 'A' : m < 720 ? 'G' : 'B';
+  return { in: at.slice(0, 10) + ' ' + at.slice(11, 16), shift, date: shift === 'C' && m < 720 ? move(at.slice(0, 10), -1) : at.slice(0, 10) };
+}
+/** Keeps the photo. False when this phone has no room or the server is too old to take it later. */
+function keepPhoto(me) {
+  if (!S.home.anchor) return false;
+  const k = { id: crypto.getRandomValues(new Uint32Array(2)).join('-'), who: S.home.me.id, kind: me.kind, area: me.area, pos: me.fix, photo: me.photo, box: me.box, anchor: S.home.anchor, taken: me.taken,
+    moved: !!S.mono && me.taken - me.tick < S.mono - 12e4, reason: me.kind === 'out' ? S.reason || '' : '' };     // the clock was put back since we last heard from the server
+  try { localStorage.setItem('att_kept', JSON.stringify(allKept().concat(k))); return true; } catch (e) { return false; }
+}
+let sending = false;
+/** Sends what is kept, oldest first. Stops at the first one that still cannot go. */
+async function sendKept(loud) {
+  if (sending || !token || DEMO) return false;
+  sending = true; let sent = 0;
+  try {
+    for (const k of kept()) {
+      const { id, who, box, ...args } = k, drop = () => store.set('kept', JSON.stringify(allKept().filter(x => x.id !== id)));
+      try {
+        const e = await call('lateSend', { ...args, phone: Date.now() });
+        drop(); sent++; speak(k.kind === 'out' ? 'out' : 'in'); toast(k.kind === 'out' ? `Check-out at ${clock(e.out)} is accepted.` : `Check-in at ${clock(e.in)} is accepted.`);
+        reviewKept(k, e.key);
+      } catch (e) {
+        if (e.offline || !token || /^(Busy|Something went wrong|Please sign in)/.test(e.message)) { if (loud) toast(e.message); break; }
+        drop(); sent++; speak('no' + k.kind);
+        pop(`<h2>Not accepted</h2><h2>स्वीकार नहीं हुआ</h2><p>Your ${k.kind === 'out' ? 'check-out' : 'check-in'} photo from ${guess(k.taken).in.slice(11)} was not accepted.</p><p class="bad">${esc(e.message)}</p>`);
+      }
+    }
+  } finally { sending = false; }
+  return sent > 0;
+}
+async function reviewKept(k, key) {
+  try {
+    const i = new Image(); i.src = k.photo; await i.decode();
+    const raw = document.createElement('canvas'); raw.width = i.width; raw.height = i.height; raw.getContext('2d').drawImage(i, 0, 0);
+    await review({ kind: k.kind, raw, box: k.box }, key);
+  } catch (e) {}
+}
+async function trySend(loud) { if (S && S.home && kept().length && await sendKept(loud) && S.home) await go(S.tab); }
+addEventListener('online', () => trySend());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) trySend(); });
+setInterval(() => { if (!document.hidden && !cam.open) trySend(); }, 30000);
+const keptCard = () => { const l = kept(); return l.length ? `<div class="card" id="kept"><p><b>Not accepted yet / अभी स्वीकार नहीं</b><br>${l.length === 1 ? 'One photo is' : l.length + ' photos are'} kept on this phone because there is no internet. Open Drishti when the signal is back, within 12 hours.<br>इंटरनेट नहीं है, इसलिए फ़ोटो फ़ोन में रखी है। सिग्नल आने पर 12 घंटे के अंदर दृष्टि खोलें।</p><button class="main" data-do="sendKept">Send now / अभी भेजें</button></div>` : S.off ? '<div class="card"><p><b>No internet / इंटरनेट नहीं है</b><br>You can still take your photo. It is kept on this phone and sent later.<br>फिर भी फ़ोटो ले सकते हैं। वह बाद में भेजी जाएगी।</p></div>' : ''; };
 async function enter() {
   S = fresh(); app.innerHTML = '<p class="soft">Opening…</p>';
+  if (await sendKept()) S = fresh();
   await home(); document.body.className = '';
   const mine = S.home.me.area, last = store.get('area') || '';
   S.area = mine && !within(last, mine) ? mine : last;
-  S.tab = S.home.me.role === 'Staff' ? 'me' : 'today';
+  S.tab = S.home.me.role === 'Staff' || (S.off && S.home.me.role !== 'Viewer') ? 'me' : 'today';
   $('#signout').hidden = DEMO; $('#title').textContent = S.home.me.name; $('#sub').textContent = 'Drishti · ' + S.home.me.role + ' · ' + S.home.me.id;
   await go(S.tab);
 }
@@ -349,11 +411,23 @@ const wait = '<p class="soft">Loading…</p>';
 const nowIST = () => new Date(Date.now() + 198e5).toISOString();
 const ago = t => { const m = Math.max(0, Math.round((Date.now() - Date.parse(t.replace(' ', 'T') + ':00+05:30')) / 6e4)); return (m >= 60 ? Math.floor(m / 60) + ' h ' : '') + m % 60 + ' min'; };
 setInterval(() => { const n = $('#now'); if (n) n.textContent = nowIST().slice(11, 16); }, 5000);
+const dates = l => nice(l.from) + (l.to === l.from ? '' : ' to ' + nice(l.to));
+function leaveAsk() {
+  const d = nowIST().slice(0, 10);
+  pop(`<h2>Ask for leave</h2><h2>छुट्टी माँगें</h2><form data-form="leaveAsk"><div class="row"><label>From / कब से<input name="from" type="date" min="${d}" value="${d}" required></label><label>To / कब तक<input name="to" type="date" min="${d}" value="${d}" required></label></div>
+    <label>Reason / कारण<input name="reason" maxlength="120" required></label><p class="soft"><small>It counts as leave only after an owner approves it. मंज़ूरी के बाद ही छुट्टी मानी जाएगी।</small></p><p class="bad" data-err></p><button class="main">Send / भेजें</button></form>`);
+}
+async function leaves() {
+  const l = await call('leaves'), open = l.filter(x => x.status === 'Asked'), old = l.filter(x => x.status !== 'Asked');
+  pop(`<h2>Leave requests</h2>${open.map(x => `<div class="card"><p><b>${esc(x.name)}</b><br>${esc(x.id)}, ${dates(x)}<br>${esc(x.reason)}</p><div class="row"><button class="main" data-do="leaveYes" data-v="${esc(x.key)}">Approve</button><button data-do="leaveNo" data-v="${esc(x.key)}">Refuse</button></div></div>`).join('') || '<p class="soft">Nothing is waiting.</p>'}
+    ${old.length ? '<h3>Answered</h3>' + old.map(x => `<p><small>${esc(x.name)}, ${dates(x)}: ${esc(x.status.toLowerCase())}${x.by ? ' by ' + esc(x.by) : ''}</small></p>`).join('') : ''}`);
+}
+async function leaveSay(key, yes) { await call('leaveDecide', { key, yes }); await home(); await go('today'); await leaves(); }
 function drawMe() {
-  const h = S.home, o = h.open, l = o ? leaving(o) : {};
+  const h = S.home, o = h.open, l = o ? leaving(o) : {}, held = o && o.kept;
   const list = h.recent.map(e => `<li><div class="plain"><b>${nice(e.date)}</b><span class="end">${esc(span(e))}</span>
     <small>${esc([shiftName(e.shift), e.area].filter(Boolean).join(' · '))}</small><small class="end">${e.hours !== '' ? esc(e.hours) + ' h' : e.missed ? 'No check-out' : ''}</small></div></li>`).join('');
-  return (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>On duty</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})${l.early ? `<p style="margin:12px 0 0">Attendance is marked. Check out at ${l.ends}, when your shift ends.<br>हाज़िरी लग गई है। शिफ्ट खत्म होने पर ${l.ends} बजे चेक-आउट करें।</p>` : l.ends ? '<p style="margin:12px 0 0"><b>Your shift is over. Please check out.<br>ड्यूटी पूरी हुई। कृपया चेक-आउट करें।</b></p>' : ''}</div>
+  return keptCard() + (o ? `<div class="duty on">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>${o.kept ? 'Waiting to be sent' : 'On duty'}</strong>${esc(o.area)}, since ${clock(o.in)}${o.date !== h.today ? ' on ' + nice(o.date) : ''} (${ago(o.in)})${held ? '' : l.early ? `<p style="margin:12px 0 0">Attendance is marked. Check out at ${l.ends}, when your shift ends.<br>हाज़िरी लग गई है। शिफ्ट खत्म होने पर ${l.ends} बजे चेक-आउट करें।</p>` : l.ends ? '<p style="margin:12px 0 0"><b>Your shift is over. Please check out.<br>ड्यूटी पूरी हुई। कृपया चेक-आउट करें।</b></p>' : ''}</div>
       <button class="${l.early ? '' : 'main '}big" data-do="punch" data-v="out">${icon('me')}Take photo and check out</button>`
     : `<div class="duty">${nice(nowIST().slice(0, 10))}<div id="now">${nowIST().slice(11, 16)}</div><strong>Not checked in</strong>Choose where you are working.</div>
       ${groups(h.areas.map(a => a.name)).map(([g, l]) => `<div class="place" role="group" aria-label="${esc(g)}">${l[0] === g ? '' : `<b>${esc(g)}</b>`}<div class="row chips">${l.map(n => `<button data-do="area" data-v="${esc(n)}" aria-pressed="${n === S.area}">${esc(short(n))}</button>`).join('')}</div></div>`).join('') || '<p class="soft">No areas have been added yet.</p>'}
@@ -361,6 +435,7 @@ function drawMe() {
     + `<p class="soft" style="margin-top:12px">Your photo, the time and your location are saved each time and can be seen by the people who manage attendance.</p>
     ${bellCard()}<p>${voiceButton()}</p>
     ${h.agreed ? `<p class="soft">Face check is ${h.agreed === 'yes' ? 'on' : 'off'}. <button data-do="askFace">Change</button></p>` : ''}
+    ${!h.leave ? '' : `<h2>Leave / छुट्टी</h2><p><button data-do="leaveAsk">Ask for leave / छुट्टी माँगें</button></p>${h.leave.length ? `<ul>${h.leave.map(l => `<li><div class="plain"><b>${dates(l)}</b><span class="end ${l.status === 'Approved' ? 'good' : l.status === 'Refused' ? 'bad' : ''}">${{ Asked: 'Waiting', Approved: 'Approved / मंज़ूर', Refused: 'Refused / नामंज़ूर' }[l.status] || l.status}</span><small>${esc(l.reason)}</small>${l.status === 'Asked' ? `<small class="end"><button data-do="leaveDrop" data-v="${esc(l.key)}">Withdraw</button></small>` : ''}</div></li>`).join('')}</ul>` : ''}`}
     <h2>Recent</h2>${list ? `<ul>${list}</ul>` : '<p class="soft">Your check-ins will show here.</p>'}`;
 }
 
@@ -383,7 +458,7 @@ function drawToday() {
   const rank = { on: 0, none: 1, done: 2, off: 3 };
   const list = scoped.filter(p => (!S.state || is(p, S.state)) && (p.name + ' ' + p.id).toLowerCase().includes(S.find.toLowerCase()))
     .sort((x, y) => byTime(x, y) || (S.sort ? 0 : rank[stateOf(x)] - rank[stateOf(y)]) || x.name.localeCompare(y.name));
-  return `${S.home.waiting ? `<button class="main" data-do="confirmFaces" style="margin-bottom:14px">Confirm ${S.home.waiting} new ${S.home.waiting === 1 ? 'photo' : 'photos'}</button>` : ''}<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
+  return `${S.home.asked ? `<button class="main" data-do="leaves" style="margin-bottom:14px">Answer ${S.home.asked} leave ${S.home.asked === 1 ? 'request' : 'requests'}</button> ` : S.home.leave && S.home.me.role === 'Owner' ? '<button data-do="leaves" style="margin-bottom:14px">Leave requests</button> ' : ''}${S.home.waiting ? `<button class="main" data-do="confirmFaces" style="margin-bottom:14px">Confirm ${S.home.waiting} new ${S.home.waiting === 1 ? 'photo' : 'photos'}</button>` : ''}<div class="row"><button data-do="day" data-v="-1" aria-label="Previous day">‹</button>
       <input id="t-date" data-ch="date" type="date" value="${b.date}" max="${b.today}" aria-label="Date" style="flex:1;margin:0">
       <button data-do="day" data-v="1" aria-label="Next day"${b.date >= b.today ? ' disabled' : ''}>›</button></div>
     <div class="row chips" style="margin-top:12px">${['', ...new Set(areas.map(top))].map(a => `<button data-do="filter" data-v="${esc(a)}" aria-pressed="${a === on || a === S.filter}">${esc(a || 'All areas')}</button>`).join('')}</div>
@@ -465,7 +540,52 @@ function drawMonth() {
     <ul>${list.map(p => `<li><div class="plain has">${face(p.name)}<b>${esc(p.name)}</b><span class="end"><b>${p.present}</b> ${p.present === 1 ? 'day' : 'days'}</span>
       <small>${esc(p.id)}${p.area ? ', ' + esc(p.area) : ''}</small><small class="end">${p.hours} h</small>
       ${p.present || p.absent || p.leave || p.missed ? `<small style="grid-column:2/-1">${[...['A', 'B', 'C', 'G'].map(k => p.shifts && p.shifts[k] && (k === 'G' ? 'General: ' : 'Shift ' + k + ': ') + p.shifts[k]), p.late && p.late + ' late', p.early && p.early + ' left early', p.absent && p.absent + ' absent', p.leave && p.leave + ' leave', p.missed && p.missed + ' without check-out'].filter(Boolean).join(', ')}</small>` : ''}<div class="meter"><i style="width:${Math.round(100 * p.present / most)}%"></i></div></div></li>`).join('') || '<li><p class="soft" style="padding:16px 0;margin:0">Nothing for this month.</p></li>'}</ul>
-    <div class="row" style="margin-top:16px"><button data-do="copy">Copy for Excel</button>${r.sheet ? `<a class="btn" href="${esc(r.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div>`;
+    <div class="row" style="margin-top:16px"><button data-do="xlsx">Excel file${S.agency ? '' : ', one sheet per agency'}</button><button data-do="print">Print or save as PDF</button><button data-do="copy">Copy for Excel</button>${r.sheet ? `<a class="btn" href="${esc(r.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div>`;
+}
+
+/* ---- agency report: the people shown under Monthly totals, one table per agency ---- */
+function agencyTables() {
+  const r = S.report, last = new Date(Date.UTC(+r.month.slice(0, 4), +r.month.slice(5), 0)).getUTCDate(), list = monthList(), daily = list.some(p => p.marks), days = daily ? Array.from({ length: last }, (_, i) => i + 1) : [];
+  const title = MON[+r.month.slice(5) - 1] + ' ' + r.month.slice(0, 4);
+  return [...new Set(list.map(p => p.agency || 'No agency'))].sort().map(a => {
+    const own = list.filter(p => (p.agency || 'No agency') === a).sort((x, y) => x.name.localeCompare(y.name)), k = (p, s) => (p.shifts || {})[s] || 0;
+    const rows = own.map(p => [p.id, p.name, p.skill || '', p.present, k(p, 'A'), k(p, 'B'), k(p, 'C'), k(p, 'G'), k(p, 'A') + k(p, 'B') + k(p, 'C') + k(p, 'G'), p.hours, p.late || 0, p.early || 0, p.absent, p.leave, p.missed, ...days.map(d => (p.marks || {})[r.month + '-' + String(d).padStart(2, '0')] || '')]);
+    const sum = i => Math.round(rows.reduce((t, x) => t + (Number(x[i]) || 0), 0) * 10) / 10;
+    return { agency: a, title, daily, head: ['ID', 'Name', 'Skill', 'Days', 'Shift A', 'Shift B', 'Shift C', 'General', 'All shifts', 'Hours', 'Late', 'Left early', 'Absent', 'Leave', 'No check-out', ...days], rows, total: ['', 'Total', '', ...[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(sum), ...days.map(() => '')] };
+  });
+}
+const KEY = 'A, B, C, G: shift worked. L: leave. x: absent. Empty: nothing marked.';
+function printReport() {
+  const t = agencyTables(); if (!t.length) throw new Error('Nothing to print for this month.');
+  $('#print')?.remove(); const d = document.createElement('div'); d.id = 'print';
+  d.innerHTML = t.map(x => `<section><h2>${esc(x.agency)}</h2><p>Attendance for ${esc(x.title)}, ${x.rows.length} people. Made with Drishti on ${nice(nowIST().slice(0, 10))}.${x.daily ? ' ' + KEY : ''}</p><table><thead><tr>${x.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${[...x.rows, x.total].map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></section>`).join('');
+  document.body.append(d); print();
+}
+/** A small .xlsx writer: a zip without compression that holds one sheet per agency. */
+function xlsx(sheets) {
+  const x = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ''), H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', NS = 'http://schemas.openxmlformats.org/', used = {};
+  const name = a => { let n = a.replace(/[\\/?*[\]:']/g, ' ').trim().slice(0, 27) || 'Agency'; while (used[n.toLowerCase()]) n = n.slice(0, 25) + ' ' + ++used.n; used.n = used.n || 1; used[n.toLowerCase()] = 1; return n; };
+  const cell = c => typeof c === 'number' ? `<c><v>${c}</v></c>` : `<c t="inlineStr"><is><t xml:space="preserve">${x(c)}</t></is></c>`;
+  const sheet = s => `${H}<worksheet xmlns="${NS}spreadsheetml/2006/main"><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="2" width="28" customWidth="1"/></cols><sheetData>${[[s.agency + ', attendance for ' + s.title], [s.daily ? KEY : ''], s.head, ...s.rows, s.total].map(r => '<row>' + r.map(cell).join('') + '</row>').join('')}</sheetData></worksheet>`;
+  const files = { '[Content_Types].xml': `${H}<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`,
+    '_rels/.rels': `${H}<Relationships xmlns="${NS}package/2006/relationships"><Relationship Id="rId1" Type="${NS}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': `${H}<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${NS}officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${x(name(s.agency))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `${H}<Relationships xmlns="${NS}package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${NS}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>` };
+  sheets.forEach((s, i) => { files[`xl/worksheets/sheet${i + 1}.xml`] = sheet(s); });
+  const crc = b => { let c = -1; for (const v of b) { c ^= v; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
+  const num = (v, n) => Array.from({ length: n }, (_, i) => v >>> 8 * i & 255), out = [], dir = []; let at = 0, count = 0;
+  for (const [n, t] of Object.entries(files)) {
+    const nm = new TextEncoder().encode(n), b = new TextEncoder().encode(t), mid = [...num(20, 2), ...num(0x800, 2), 0, 0, 0, 0, 33, 90, ...num(crc(b), 4), ...num(b.length, 4), ...num(b.length, 4), ...num(nm.length, 2), 0, 0];
+    out.push(new Uint8Array([0x50, 0x4b, 3, 4, ...mid]), nm, b); dir.push(new Uint8Array([0x50, 0x4b, 1, 2, 20, 0, ...mid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...num(at, 4)]), nm);
+    at += 30 + nm.length + b.length; count++;
+  }
+  const size = dir.reduce((s, d) => s + d.length, 0);
+  return new Blob([...out, ...dir, new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...num(count, 2), ...num(count, 2), ...num(size, 4), ...num(at, 4), 0, 0])], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function saveXlsx() {
+  const t = agencyTables(); if (!t.length) throw new Error('Nothing to save for this month.');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(xlsx(t)); a.download = `Drishti ${S.agency ? S.agency.replace(/[^\w ]+/g, ' ').trim() : 'all agencies'} ${S.report.month}.xlsx`;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); toast('The Excel file is saved in your downloads.');
 }
 
 const callLink = (s, t) => s && s.mobile ? `<a class="btn call" href="tel:+91${esc(s.mobile)}" aria-label="Call ${esc(s.name)}">${icon('call')}${t || 'Call'}</a>` : '';
@@ -570,7 +690,7 @@ function pop(html) {
 }
 
 /* ---- Hindi voice: recorded clips, because many phones have no Hindi voice of their own ---- */
-const CLIPS = ['in', 'out', 'back', 'noin', 'noout', 'face', 'near', 'blink', 'send', 'far', 'early', 'wait', 'gps', 'cam'];
+const CLIPS = ['in', 'out', 'back', 'noin', 'noout', 'face', 'near', 'blink', 'send', 'far', 'early', 'wait', 'gps', 'cam', 'kept'];
 const SPOKEN = { 'Put your face in the circle': 'face', 'Come closer': 'near', 'Close your eyes, then open them': 'blink', 'The camera is off': 'cam', 'Location is off': 'gps', 'Your location was not found': 'gps' };
 const voiceOn = () => store.get('voice') !== 'off';
 let sound = null, playing = null, cued = '', cueT; const clips = {}, spokenAt = {};
@@ -783,6 +903,7 @@ async function finish(me, cv, on) {
   x.fillStyle = '#fff'; x.font = `600 ${s}px sans-serif`; x.textBaseline = 'middle';
   x.fillText(`${S.home.me.name}, ${me.area}`, 8, cv.height - h * .72, cv.width - 16);
   x.fillText(`${d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' })}   ${me.fix.lat.toFixed(5)}, ${me.fix.lng.toFixed(5)}`, 8, cv.height - h * .28, cv.width - 16);
+  me.taken = Date.now(); me.tick = performance.now();
   me.photo = cv.toDataURL('image/jpeg', .75);
   if (me.watch != null) navigator.geolocation.clearWatch(me.watch);
   $('.view img', cam).src = me.photo;
@@ -808,7 +929,11 @@ async function review(me, key) {
 }
 async function sendPhoto(b) {
   const me = shot; if (!me || !me.photo) return;
-  if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { speak('no' + me.kind); return say('Not sent', e.message); } }
+  const save = async e => {
+    if (!e.offline || !keepPhoto(me)) { speak('no' + me.kind); return; }
+    camClose(); speak('kept'); toast('No internet. The photo is kept on this phone and is not accepted yet.'); await go('me');
+  };
+  if (!me.ticket) { try { me.ticket = (await call('begin')).ticket; } catch (e) { say('Not sent', e.message); return save(e); } }
   b.disabled = true; say('Sending', 'Keep this page open.');
   try {
     const e = await call('punch', { kind: me.kind, area: me.area, ticket: me.ticket, pos: me.fix, photo: me.photo, later: true, ...(me.kind === 'out' && S.reason ? { reason: S.reason } : {}) });
@@ -820,14 +945,18 @@ async function sendPhoto(b) {
     // The reply can be lost after the entry was saved, so check before anyone sends twice.
     let done = false;
     try { const h = await call('home'); done = !!h.open === (me.kind === 'in'); if (done) { camClose(); speak(me.kind); toast(me.kind === 'in' ? 'You are checked in.' : 'You are checked out.'); await go(S.tab); } } catch (x) {}
-    if (!done) speak('no' + me.kind);
+    if (!done) await save(e);
   } finally { b.disabled = false; }
 }
 
 /* ---- actions ---- */
 const DO = {
-  signout: () => signOut(),
+  signout: (v, b) => {
+    if (kept().length && !b.dataset.sure) { b.dataset.sure = 1; setTimeout(() => { delete b.dataset.sure; }, 6000); return toast('A photo is not sent yet. It goes only when you sign in here again. Press Sign out again to leave.'); }
+    signOut();
+  },
   bell: v => bell(v),
+  sendKept: async (v, b) => { b.disabled = true; await trySend(true); b.disabled = false; },
   voice: (v, b) => { store.set('voice', voiceOn() ? 'off' : 'on'); if (voiceOn()) { wakeSound(); speak('in'); } else { speak.last = null; hush(); } b.outerHTML = voiceButton(); },
   tab: v => go(v),
   area: v => { S.area = v; store.set('area', v); draw(); },
@@ -862,6 +991,13 @@ const DO = {
     await call('cancel', { key: v }); await saved();
   },
   editStaff: v => editStaff(v),
+  leaveAsk: () => leaveAsk(),
+  leaveDrop: async v => { await call('leaveDrop', { key: v }); await go('me'); },
+  leaves: () => leaves(),
+  leaveYes: v => leaveSay(v, true),
+  leaveNo: v => leaveSay(v, false),
+  xlsx: () => saveXlsx(),
+  print: () => printReport(),
   moveAsk: v => moveAsk(v),
   cancelMove: async (v, b) => {
     if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Press again to cancel the move'; return; }
@@ -926,6 +1062,7 @@ const FORMS = {
     if (S.home.reasons && !why) throw new Error('Write the reason. कारण लिखें।');
     S.reason = why; sheet.close(); return takePhoto('out', S.home.open.area);
   },
+  leaveAsk: async d => { await call('leaveAsk', d); sheet.close(); toast('Your request is sent. An owner will answer it.'); await go('me'); },
   moveArea: async (d, f) => { await call('moveArea', { id: f.dataset.id, area: d.area, from: d.from }); await saved(); },
   changePassword: async d => {
     if (d.next !== d.again) throw new Error('The two passwords are not the same.');
@@ -990,7 +1127,7 @@ document.addEventListener('input', ev => {
   $(list).replaceWith($(list, t));
 });
 document.addEventListener('change', async ev => {
-  if (ev.target.name === 'reason') $('#l-other').hidden = ev.target.value !== '*';
+  if (ev.target.name === 'reason' && $('#l-other')) $('#l-other').hidden = ev.target.value !== '*';
   const k = ev.target.dataset.ch, v = ev.target.value; if (!k) return;
   try {
     if (k === 'faceFile') await addFace(ev.target);

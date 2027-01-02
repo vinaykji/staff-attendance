@@ -4,6 +4,10 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
   const q = e.request;
+  // The eye check comes from fixed-version addresses, so the saved copy is right for ever. It makes the camera work without signal.
+  if (q.method === 'GET' && /^https:\/\/(cdn\.jsdelivr\.net\/npm\/@|storage\.googleapis\.com\/mediapipe-models\/)/.test(q.url)) {
+    return e.respondWith(caches.open(BOX).then(async c => (await c.match(q.url)) || fetch(q).then(r => { if (r.ok) e.waitUntil(c.put(q.url, r.clone())); return r; })));
+  }
   if (q.method !== 'GET' || new URL(q.url).origin !== location.origin) return;
   e.respondWith(fetch(q).then(r => {
     if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(BOX).then(c => c.put(q, copy))); }
